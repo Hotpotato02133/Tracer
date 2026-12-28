@@ -12,10 +12,10 @@ export const DEMO_ORG: Organization = {
   id: '00000000-0000-0000-0000-000000000001',
   name: 'Tracer Demo Workspace',
   slug: 'tracer-demo',
-  plan_tier: 'pro',
-  max_concurrent_runs: 3,
-  monthly_run_quota: 1000,
-  retention_days: 30,
+  plan_tier: 'free',
+  max_concurrent_runs: 1,
+  monthly_run_quota: 100,
+  retention_days: 7,
   created_at: new Date().toISOString(),
 };
 

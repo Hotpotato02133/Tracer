@@ -6,10 +6,10 @@ values (
   '00000000-0000-0000-0000-000000000001',
   'Tracer Demo Workspace',
   'tracer-demo',
-  'pro',
-  3,
-  1000,
-  30
+  'free',
+  1,
+  100,
+  7
 )
 on conflict (id) do nothing;
 

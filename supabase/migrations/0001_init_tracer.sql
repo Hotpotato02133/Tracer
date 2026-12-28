@@ -9,10 +9,10 @@ create table public.organizations (
   id uuid primary key default uuid_generate_v4(),
   name text not null check (char_length(name) between 1 and 120),
   slug text not null unique,
-  plan_tier text not null default 'pro' check (plan_tier in ('free', 'pro', 'team', 'enterprise')),
-  max_concurrent_runs int not null default 3,
-  monthly_run_quota int not null default 1000,
-  retention_days int not null default 30,
+  plan_tier text not null default 'free' check (plan_tier in ('free', 'pro', 'team', 'enterprise')),
+  max_concurrent_runs int not null default 1,
+  monthly_run_quota int not null default 100,
+  retention_days int not null default 7,
   created_at timestamptz not null default now()
 );
 
