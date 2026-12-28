@@ -140,6 +140,63 @@ export function StepTimeline({ steps }: { steps: RunStep[] }) {
               </div>
             </div>
           </div>
+
+          <div className="space-y-2 pt-2 border-t border-slate-800">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-400">
+                Visual Diff Inspector (Baseline vs. Current)
+              </span>
+              {activeStep.pixel_diff_ratio !== null && (
+                <span
+                  className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                    activeStep.pixel_diff_ratio > 0.05
+                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                      : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  }`}
+                >
+                  pixel diff: {(activeStep.pixel_diff_ratio * 100).toFixed(2)}%
+                </span>
+              )}
+            </div>
+
+            {activeStep.baseline_screenshot_url || activeStep.screenshot_url ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded border border-slate-800 bg-slate-950 p-2 space-y-1">
+                  <div className="text-[11px] text-slate-400">Baseline</div>
+                  {activeStep.baseline_screenshot_url ? (
+                    <img
+                      src={activeStep.baseline_screenshot_url}
+                      alt={`Baseline for step ${activeStep.step_index + 1}`}
+                      className="w-full rounded border border-slate-800 object-contain"
+                    />
+                  ) : (
+                    <div className="h-28 flex items-center justify-center text-xs text-slate-500">
+                      No baseline yet
+                    </div>
+                  )}
+                </div>
+                <div className="rounded border border-slate-800 bg-slate-950 p-2 space-y-1">
+                  <div className="text-[11px] text-slate-400">Current</div>
+                  {activeStep.screenshot_url ? (
+                    <img
+                      src={activeStep.screenshot_url}
+                      alt={`Current screenshot for step ${activeStep.step_index + 1}`}
+                      className="w-full rounded border border-slate-800 object-contain"
+                    />
+                  ) : (
+                    <div className="h-28 flex items-center justify-center text-xs text-slate-500">
+                      Not captured
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded border border-dashed border-slate-800 bg-slate-950/40 p-3 text-xs text-slate-500">
+                WebP screenshots appear here when a live worker executes this step and uploads to{' '}
+                <code className="font-mono">tracer-artifacts</code>.
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

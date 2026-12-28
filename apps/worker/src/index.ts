@@ -7,6 +7,7 @@ import { startMetricsServer, type WorkerMetricsState } from './metrics.js';
 import { claimNextQueuedRun, reapStalledRuns } from './queue.js';
 import { cleanupExpiredArtifacts } from './retention.js';
 import { executeTestRun } from './runner.js';
+import { dispatchPendingWebhooks } from './webhooks.js';
 
 const logger = pino({
   name: 'tracer-worker',
@@ -65,12 +66,23 @@ async function main(): Promise<void> {
   runRetention();
   const retentionTimer = setInterval(runRetention, 6 * 60 * 60 * 1000);
 
+  // Periodically dispatch outbound webhook deliveries with exponential backoff
+  const webhookTimer = setInterval(() => {
+    if (state.shuttingDown) return;
+    void dispatchPendingWebhooks(supabase, logger).then(({ delivered, retried, deadLettered }) => {
+      if (delivered > 0 || retried > 0 || deadLettered > 0) {
+        logger.info({ delivered, retried, deadLettered }, 'Processed outbound webhooks');
+      }
+    });
+  }, 15_000);
+
   const shutdown = async (signal: string) => {
     if (state.shuttingDown) return;
     logger.info({ signal, activeRuns: state.activeRuns }, 'Graceful shutdown requested');
     state.shuttingDown = true;
     clearInterval(reapTimer);
     clearInterval(retentionTimer);
+    clearInterval(webhookTimer);
 
     if (activePromises.size > 0) {
       logger.info({ pending: activePromises.size }, 'Draining active runs before exit');

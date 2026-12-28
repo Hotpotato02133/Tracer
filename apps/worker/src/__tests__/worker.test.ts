@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { encryptSecret, type TestSecret } from '@tracer/shared';
 import { PNG } from 'pngjs';
 import { describe, expect, it } from 'vitest';
@@ -6,6 +7,12 @@ import { loadWorkerConfig } from '../config.js';
 import { compressToWebp, computePixelDiffRatio } from '../media.js';
 import { extractStoragePath } from '../retention.js';
 import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from '../secrets.js';
+import {
+  computeWebhookBackoffMs,
+  parsePrWebhookPayload,
+  verifyGithubSignature,
+  verifyGitlabToken,
+} from '../webhooks.js';
 
 function makeSolidPng(width: number, height: number, r: number, g: number, b: number): Buffer {
   const png = new PNG({ width, height });
@@ -139,5 +146,63 @@ describe('Free-Tier 429 Backoff & Retention Helpers', () => {
     ).toBe('org-1/proj-1/run-1/step-0.webp');
     expect(extractStoragePath('https://example.com/other.png')).toBeNull();
     expect(extractStoragePath(null)).toBeNull();
+  });
+});
+
+describe('CI/CD Webhooks (HMAC, Parsing, Backoff)', () => {
+  it('verifies GitHub HMAC-SHA256 signatures with timing-safe comparison', () => {
+    const secret = 'whsec_test_secret';
+    const body = JSON.stringify({ action: 'opened' });
+    const sig = `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
+
+    expect(verifyGithubSignature(body, sig, secret)).toBe(true);
+    expect(verifyGithubSignature(`${body} `, sig, secret)).toBe(false);
+    expect(verifyGithubSignature(body, 'sha256=deadbeef', secret)).toBe(false);
+    expect(verifyGithubSignature(body, undefined, secret)).toBe(false);
+  });
+
+  it('verifies GitLab webhook tokens', () => {
+    expect(verifyGitlabToken('gl-token-123', 'gl-token-123')).toBe(true);
+    expect(verifyGitlabToken('gl-token-999', 'gl-token-123')).toBe(false);
+    expect(verifyGitlabToken(null, 'gl-token-123')).toBe(false);
+  });
+
+  it('parses GitHub and GitLab PR/MR payloads', () => {
+    expect(
+      parsePrWebhookPayload('github', {
+        action: 'synchronize',
+        repository: { full_name: 'acme/web' },
+        pull_request: { number: 12, head: { sha: 'abc123' } },
+      }),
+    ).toEqual({
+      repoFullName: 'acme/web',
+      gitSha: 'abc123',
+      prNumber: 12,
+      action: 'synchronize',
+    });
+
+    expect(
+      parsePrWebhookPayload('gitlab', {
+        project: { path_with_namespace: 'acme/web' },
+        object_attributes: {
+          action: 'update',
+          iid: 7,
+          last_commit: { id: 'def456' },
+        },
+      }),
+    ).toEqual({
+      repoFullName: 'acme/web',
+      gitSha: 'def456',
+      prNumber: 7,
+      action: 'update',
+    });
+
+    expect(parsePrWebhookPayload('github', { action: 'ping' })).toBeNull();
+  });
+
+  it('computes capped exponential backoff for outbound webhook retries', () => {
+    expect(computeWebhookBackoffMs(1)).toBe(30_000);
+    expect(computeWebhookBackoffMs(2)).toBe(60_000);
+    expect(computeWebhookBackoffMs(10)).toBe(3_600_000);
   });
 });

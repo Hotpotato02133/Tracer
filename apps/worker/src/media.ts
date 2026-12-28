@@ -10,6 +10,20 @@ export async function compressToWebp(pngBuffer: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
+export async function fetchBaselineAsPng(url: string): Promise<Buffer | null> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return null;
+    const raw = Buffer.from(await res.arrayBuffer());
+    return await sharp(raw)
+      .resize({ width: 1280, height: 720, fit: 'inside', withoutEnlargement: true })
+      .png()
+      .toBuffer();
+  } catch {
+    return null;
+  }
+}
+
 export function computePixelDiffRatio(currentPng: Buffer, baselinePng: Buffer): number {
   const img1 = PNG.sync.read(currentPng);
   const img2 = PNG.sync.read(baselinePng);

@@ -12,7 +12,12 @@ import {
 import type { Logger } from 'pino';
 import { chromium, type Page } from 'playwright';
 import { evaluateStep, planTestSteps, selfHealLocator } from './ai.js';
-import { compressToWebp, uploadArtifact } from './media.js';
+import {
+  compressToWebp,
+  computePixelDiffRatio,
+  fetchBaselineAsPng,
+  uploadArtifact,
+} from './media.js';
 import { checkOrgQuota, fetchRunContext, renewRunLease } from './queue.js';
 import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from './secrets.js';
 import type { WorkerConfig } from './config.js';
@@ -155,6 +160,32 @@ export async function executeTestRun(
       networkFailures.push(sanitizeText(`${req.method()} ${req.url()}`, secretValues));
     });
 
+    // Load baseline screenshots from the most recent passing run of this suite
+    const baselineByStep = new Map<number, string>();
+    const { data: prevRuns } = await supabase
+      .from('test_runs')
+      .select('id')
+      .eq('suite_id', ctx.suite.id)
+      .eq('status', 'passed')
+      .neq('id', run.id)
+      .order('completed_at', { ascending: false })
+      .limit(1);
+
+    const prevRunId = (prevRuns as Array<{ id: string }> | null)?.[0]?.id;
+    if (prevRunId) {
+      const { data: prevSteps } = await supabase
+        .from('run_steps')
+        .select('step_index, screenshot_url')
+        .eq('run_id', prevRunId)
+        .not('screenshot_url', 'is', null);
+
+      for (const s of (prevSteps as Array<{ step_index: number; screenshot_url: string | null }> | null) ?? []) {
+        if (s.screenshot_url) {
+          baselineByStep.set(s.step_index, s.screenshot_url);
+        }
+      }
+    }
+
     let allPassed = true;
     let totalConfidence = 0;
 
@@ -203,13 +234,26 @@ export async function executeTestRun(
       const storagePath = `${ctx.organization.id}/${ctx.project.id}/${artifactPrefix}/step-${i}.webp`;
       const screenshotUrl = await uploadArtifact(supabase, storagePath, webpBuffer, 'image/webp');
 
+      const baselineScreenshotUrl = baselineByStep.get(i) ?? null;
+      let pixelDiffRatio: number | null = null;
+      if (baselineScreenshotUrl) {
+        const baselinePng = await fetchBaselineAsPng(baselineScreenshotUrl);
+        if (baselinePng) {
+          try {
+            pixelDiffRatio = computePixelDiffRatio(screenshotPng, baselinePng);
+          } catch {
+            pixelDiffRatio = null;
+          }
+        }
+      }
+
       const evaluation = await evaluateStep(ai, {
         action,
         expectedOutcome: ctx.suite.expected_outcome,
         screenshotPng,
         consoleErrors,
         networkFailures,
-        pixelDiffRatio: null,
+        pixelDiffRatio,
       });
 
       if (!evaluation.passed) {
@@ -227,6 +271,8 @@ export async function executeTestRun(
         status: stepStatus,
         eval_reasoning: sanitizeText(evaluation.eval_reasoning, secretValues),
         screenshot_url: screenshotUrl,
+        baseline_screenshot_url: baselineScreenshotUrl,
+        pixel_diff_ratio: pixelDiffRatio,
         console_errors: sanitizePayload(consoleErrors, secretValues),
         network_failures: sanitizePayload(networkFailures, secretValues),
         duration_ms: Date.now() - stepStart,
