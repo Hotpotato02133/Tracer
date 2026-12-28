@@ -13,7 +13,7 @@ import type { Logger } from 'pino';
 import { chromium, type Page } from 'playwright';
 import { evaluateStep, planTestSteps, selfHealLocator } from './ai.js';
 import { compressToWebp, uploadArtifact } from './media.js';
-import { fetchRunContext, renewRunLease } from './queue.js';
+import { checkOrgQuota, fetchRunContext, renewRunLease } from './queue.js';
 import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from './secrets.js';
 import type { WorkerConfig } from './config.js';
 import type { TestRun } from '@tracer/shared';
@@ -88,6 +88,23 @@ export async function executeTestRun(
 
   try {
     const ctx = await fetchRunContext(supabase, run);
+    const quota = await checkOrgQuota(supabase, ctx.organization.id);
+    if (quota && !quota.allowed) {
+      const msg = `Monthly free-tier run quota exceeded (${quota.usedThisMonth}/${quota.monthlyLimit}).`;
+      logger.warn({ runId: run.id, orgId: ctx.organization.id }, msg);
+      await supabase
+        .from('test_runs')
+        .update({
+          status: 'cancelled',
+          ai_summary: msg,
+          duration_ms: Date.now() - startedAtMs,
+          lease_expires_at: null,
+          completed_at: new Date().toISOString(),
+        })
+        .eq('id', run.id);
+      return 'error';
+    }
+
     await validateExternalUrlWithDns(ctx.project.base_url);
 
     const resolvedSecrets = resolveSecretsInMemory(ctx.secrets, config.SECRETS_ENCRYPTION_KEY_HEX);

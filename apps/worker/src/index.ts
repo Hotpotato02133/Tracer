@@ -5,6 +5,7 @@ import { createGeminiClient } from './ai.js';
 import { loadWorkerConfig } from './config.js';
 import { startMetricsServer, type WorkerMetricsState } from './metrics.js';
 import { claimNextQueuedRun, reapStalledRuns } from './queue.js';
+import { cleanupExpiredArtifacts } from './retention.js';
 import { executeTestRun } from './runner.js';
 
 const logger = pino({
@@ -52,11 +53,24 @@ async function main(): Promise<void> {
     });
   }, 30_000);
 
+  // Enforce organizations.retention_days to keep Supabase Free Tier storage under 1 GB
+  const runRetention = () => {
+    if (state.shuttingDown) return;
+    void cleanupExpiredArtifacts(supabase, logger).then(({ deletedObjects, prunedRuns }) => {
+      if (prunedRuns > 0 || deletedObjects > 0) {
+        logger.info({ deletedObjects, prunedRuns }, 'Pruned expired artifacts');
+      }
+    });
+  };
+  runRetention();
+  const retentionTimer = setInterval(runRetention, 6 * 60 * 60 * 1000);
+
   const shutdown = async (signal: string) => {
     if (state.shuttingDown) return;
     logger.info({ signal, activeRuns: state.activeRuns }, 'Graceful shutdown requested');
     state.shuttingDown = true;
     clearInterval(reapTimer);
+    clearInterval(retentionTimer);
 
     if (activePromises.size > 0) {
       logger.info({ pending: activePromises.size }, 'Draining active runs before exit');

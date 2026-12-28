@@ -49,6 +49,32 @@ export async function reapStalledRuns(supabase: SupabaseClient): Promise<number>
   return data;
 }
 
+export interface OrgQuotaStatus {
+  allowed: boolean;
+  usedThisMonth: number;
+  monthlyLimit: number;
+}
+
+export async function checkOrgQuota(
+  supabase: SupabaseClient,
+  orgId: string,
+): Promise<OrgQuotaStatus | null> {
+  const { data, error } = await supabase.rpc('check_org_quota', { p_org_id: orgId });
+  if (error || !Array.isArray(data) || data.length === 0) {
+    return null;
+  }
+  const row = data[0] as {
+    allowed: boolean;
+    used_this_month: number;
+    monthly_limit: number;
+  };
+  return {
+    allowed: Boolean(row.allowed),
+    usedThisMonth: Number(row.used_this_month),
+    monthlyLimit: Number(row.monthly_limit),
+  };
+}
+
 export async function fetchRunContext(
   supabase: SupabaseClient,
   run: TestRun,

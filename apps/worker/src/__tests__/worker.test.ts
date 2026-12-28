@@ -1,8 +1,10 @@
 import { encryptSecret, type TestSecret } from '@tracer/shared';
 import { PNG } from 'pngjs';
 import { describe, expect, it } from 'vitest';
+import { withRateLimitBackoff } from '../ai.js';
 import { loadWorkerConfig } from '../config.js';
 import { compressToWebp, computePixelDiffRatio } from '../media.js';
+import { extractStoragePath } from '../retention.js';
 import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from '../secrets.js';
 
 function makeSolidPng(width: number, height: number, r: number, g: number, b: number): Buffer {
@@ -83,5 +85,59 @@ describe('Media & Pixelmatch Diffing', () => {
     const webp = await compressToWebp(pngA);
     expect(webp.subarray(0, 4).toString('ascii')).toBe('RIFF');
     expect(webp.subarray(8, 12).toString('ascii')).toBe('WEBP');
+  });
+});
+
+describe('Free-Tier 429 Backoff & Retention Helpers', () => {
+  it('retries on 429 RESOURCE_EXHAUSTED and succeeds', async () => {
+    let attempts = 0;
+    const delays: number[] = [];
+    const result = await withRateLimitBackoff(
+      async () => {
+        attempts += 1;
+        if (attempts < 3) {
+          const err = Object.assign(new Error('429 RESOURCE_EXHAUSTED'), { status: 429 });
+          throw err;
+        }
+        return 'ok';
+      },
+      {
+        maxRetries: 3,
+        baseDelayMs: 100,
+        sleepFn: async (ms) => {
+          delays.push(ms);
+        },
+      },
+    );
+
+    expect(result).toBe('ok');
+    expect(attempts).toBe(3);
+    expect(delays).toHaveLength(2);
+    expect(delays[0]!).toBeGreaterThanOrEqual(100);
+    expect(delays[1]!).toBeGreaterThanOrEqual(200);
+  });
+
+  it('does not retry non-429 errors', async () => {
+    let attempts = 0;
+    await expect(
+      withRateLimitBackoff(
+        async () => {
+          attempts += 1;
+          throw new Error('400 Invalid request');
+        },
+        { maxRetries: 3, sleepFn: async () => undefined },
+      ),
+    ).rejects.toThrow('400 Invalid request');
+    expect(attempts).toBe(1);
+  });
+
+  it('extracts storage object path from public artifact URLs', () => {
+    expect(
+      extractStoragePath(
+        'https://xyz.supabase.co/storage/v1/object/public/tracer-artifacts/org-1/proj-1/run-1/step-0.webp?download=1',
+      ),
+    ).toBe('org-1/proj-1/run-1/step-0.webp');
+    expect(extractStoragePath('https://example.com/other.png')).toBeNull();
+    expect(extractStoragePath(null)).toBeNull();
   });
 });

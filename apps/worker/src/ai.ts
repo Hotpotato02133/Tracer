@@ -11,6 +11,52 @@ import {
 
 const DEFAULT_MODEL = 'gemini-2.5-flash';
 
+export interface BackoffOptions {
+  maxRetries?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+function isRateLimitError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const status = (err as { status?: unknown }).status;
+  if (status === 429) return true;
+  const code = (err as { code?: unknown }).code;
+  if (code === 429 || code === 'RESOURCE_EXHAUSTED') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b429\b|RESOURCE_EXHAUSTED|rate[\s_-]?limit|quota/i.test(msg);
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function withRateLimitBackoff<T>(
+  operation: () => Promise<T>,
+  options: BackoffOptions = {},
+): Promise<T> {
+  const maxRetries = options.maxRetries ?? 4;
+  const baseDelayMs = options.baseDelayMs ?? 1_500;
+  const maxDelayMs = options.maxDelayMs ?? 30_000;
+  const sleepFn = options.sleepFn ?? defaultSleep;
+
+  let attempt = 0;
+  while (true) {
+    try {
+      return await operation();
+    } catch (err) {
+      if (!isRateLimitError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      const expDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+      const jitter = Math.floor(Math.random() * Math.min(1_000, expDelay * 0.25));
+      await sleepFn(expDelay + jitter);
+      attempt += 1;
+    }
+  }
+}
+
 export function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
@@ -49,13 +95,15 @@ export async function planTestSteps(
     `Expected Outcome: ${input.expectedOutcome}`,
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: DEFAULT_MODEL,
-    contents: systemPrompt,
-    config: {
-      responseMimeType: 'application/json',
-    },
-  });
+  const response = await withRateLimitBackoff(() =>
+    ai.models.generateContent({
+      model: DEFAULT_MODEL,
+      contents: systemPrompt,
+      config: {
+        responseMimeType: 'application/json',
+      },
+    }),
+  );
 
   const parsed = PlannerOutputSchema.parse(parseJsonResponse(response.text));
   return {
@@ -80,13 +128,15 @@ export async function selfHealLocator(
     `Pruned Accessibility Snapshot:\n${input.a11ySnapshot.slice(0, 12000)}`,
   ].join('\n\n');
 
-  const response = await ai.models.generateContent({
-    model: DEFAULT_MODEL,
-    contents: prompt,
-    config: {
-      responseMimeType: 'application/json',
-    },
-  });
+  const response = await withRateLimitBackoff(() =>
+    ai.models.generateContent({
+      model: DEFAULT_MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+      },
+    }),
+  );
 
   return SelfHealOutputSchema.parse(parseJsonResponse(response.text));
 }
@@ -113,21 +163,23 @@ export async function evaluateStep(
     `Pixel Diff Ratio: ${input.pixelDiffRatio ?? 'N/A'}`,
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: DEFAULT_MODEL,
-    contents: [
-      { text: prompt },
-      {
-        inlineData: {
-          mimeType: 'image/png',
-          data: input.screenshotPng.toString('base64'),
+  const response = await withRateLimitBackoff(() =>
+    ai.models.generateContent({
+      model: DEFAULT_MODEL,
+      contents: [
+        { text: prompt },
+        {
+          inlineData: {
+            mimeType: 'image/png',
+            data: input.screenshotPng.toString('base64'),
+          },
         },
+      ],
+      config: {
+        responseMimeType: 'application/json',
       },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-    },
-  });
+    }),
+  );
 
   return StepEvalOutputSchema.parse(parseJsonResponse(response.text));
 }
