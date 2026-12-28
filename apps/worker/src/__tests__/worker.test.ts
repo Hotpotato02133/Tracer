@@ -1,0 +1,87 @@
+import { encryptSecret, type TestSecret } from '@tracer/shared';
+import { PNG } from 'pngjs';
+import { describe, expect, it } from 'vitest';
+import { loadWorkerConfig } from '../config.js';
+import { compressToWebp, computePixelDiffRatio } from '../media.js';
+import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from '../secrets.js';
+
+function makeSolidPng(width: number, height: number, r: number, g: number, b: number): Buffer {
+  const png = new PNG({ width, height });
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (width * y + x) << 2;
+      png.data[idx] = r;
+      png.data[idx + 1] = g;
+      png.data[idx + 2] = b;
+      png.data[idx + 3] = 255;
+    }
+  }
+  return PNG.sync.write(png);
+}
+
+describe('Worker Config', () => {
+  const validEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+    GEMINI_API_KEY: 'gemini-key',
+    SECRETS_ENCRYPTION_KEY_HEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  };
+
+  it('parses valid worker environment variables with defaults', () => {
+    const cfg = loadWorkerConfig(validEnv);
+    expect(cfg.WORKER_MAX_CONCURRENCY).toBe(2);
+    expect(cfg.WORKER_LEASE_SECONDS).toBe(60);
+    expect(cfg.METRICS_PORT).toBe(9090);
+  });
+
+  it('rejects invalid encryption key hex', () => {
+    expect(() =>
+      loadWorkerConfig({ ...validEnv, SECRETS_ENCRYPTION_KEY_HEX: 'short-key' }),
+    ).toThrow();
+  });
+});
+
+describe('Secret Resolver & Redaction', () => {
+  const keyHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+  it('decrypts org-scoped secrets in memory and redacts them from logs', () => {
+    const encrypted = encryptSecret('my-top-secret-password', keyHex, 1, 'org-1');
+    const record: TestSecret = {
+      id: 'sec-1',
+      org_id: 'org-1',
+      project_id: null,
+      key_name: 'STAGING_PASS',
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      auth_tag: encrypted.auth_tag,
+      key_version: 1,
+      created_by: 'user-1',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const resolved = resolveSecretsInMemory([record], keyHex);
+    expect(resolved.byKey.get('STAGING_PASS')).toBe('my-top-secret-password');
+    expect(sanitizeText('Typed my-top-secret-password into form', resolved.values)).toBe(
+      'Typed [REDACTED] into form',
+    );
+    expect(sanitizePayload({ err: 'my-top-secret-password leaked' }, resolved.values)).toEqual({
+      err: '[REDACTED] leaked',
+    });
+  });
+});
+
+describe('Media & Pixelmatch Diffing', () => {
+  it('compresses PNG to WebP and computes accurate pixel diff ratios', async () => {
+    const pngA = makeSolidPng(32, 32, 10, 20, 30);
+    const pngB = makeSolidPng(32, 32, 10, 20, 30);
+    const pngC = makeSolidPng(32, 32, 240, 240, 240);
+
+    expect(computePixelDiffRatio(pngA, pngB)).toBe(0);
+    expect(computePixelDiffRatio(pngA, pngC)).toBe(1);
+
+    const webp = await compressToWebp(pngA);
+    expect(webp.subarray(0, 4).toString('ascii')).toBe('RIFF');
+    expect(webp.subarray(8, 12).toString('ascii')).toBe('WEBP');
+  });
+});

@@ -1,14 +1,27 @@
+import crypto from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
 import pino from 'pino';
+import { createGeminiClient } from './ai.js';
 import { loadWorkerConfig } from './config.js';
 import { startMetricsServer, type WorkerMetricsState } from './metrics.js';
+import { claimNextQueuedRun, reapStalledRuns } from './queue.js';
+import { executeTestRun } from './runner.js';
 
 const logger = pino({
   name: 'tracer-worker',
   level: process.env.LOG_LEVEL ?? 'info',
 });
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function main(): Promise<void> {
   const config = loadWorkerConfig();
+  const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
+  const supabase = createClient(config.SUPABASE_URL, config.SUPABASE_SERVICE_ROLE_KEY);
+  const ai = createGeminiClient(config.GEMINI_API_KEY);
+
   const state: WorkerMetricsState = {
     activeRuns: 0,
     completedRuns: 0,
@@ -17,27 +30,79 @@ async function main(): Promise<void> {
   };
 
   const metricsServer = startMetricsServer(config.METRICS_PORT, state, logger);
+  const activePromises = new Set<Promise<void>>();
 
   logger.info(
     {
+      workerId,
       pollIntervalMs: config.WORKER_POLL_INTERVAL_MS,
       maxConcurrency: config.WORKER_MAX_CONCURRENCY,
       leaseSeconds: config.WORKER_LEASE_SECONDS,
     },
-    'Tracer worker initialized (Milestone 1 skeleton)',
+    'Tracer worker started',
   );
 
-  const shutdown = (signal: string) => {
-    logger.info({ signal }, 'Graceful shutdown requested');
+  // Periodically reap stalled runs whose worker lease expired
+  const reapTimer = setInterval(() => {
+    if (state.shuttingDown) return;
+    void reapStalledRuns(supabase).then((reaped) => {
+      if (reaped > 0) {
+        logger.warn({ reaped }, 'Reaped stalled runs back to queued');
+      }
+    });
+  }, 30_000);
+
+  const shutdown = async (signal: string) => {
+    if (state.shuttingDown) return;
+    logger.info({ signal, activeRuns: state.activeRuns }, 'Graceful shutdown requested');
     state.shuttingDown = true;
+    clearInterval(reapTimer);
+
+    if (activePromises.size > 0) {
+      logger.info({ pending: activePromises.size }, 'Draining active runs before exit');
+      await Promise.allSettled(activePromises);
+    }
+
     metricsServer.close(() => {
       logger.info('Metrics server closed');
       process.exit(0);
     });
   };
 
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+  while (!state.shuttingDown) {
+    if (state.activeRuns < config.WORKER_MAX_CONCURRENCY) {
+      const claimed = await claimNextQueuedRun(supabase, workerId, config.WORKER_LEASE_SECONDS);
+      if (claimed) {
+        state.activeRuns += 1;
+        const jobPromise = executeTestRun(claimed, {
+          supabase,
+          ai,
+          config,
+          workerId,
+          logger,
+        })
+          .then((outcome) => {
+            if (outcome === 'passed') {
+              state.completedRuns += 1;
+            } else {
+              state.failedRuns += 1;
+            }
+          })
+          .finally(() => {
+            state.activeRuns -= 1;
+            activePromises.delete(jobPromise);
+          });
+
+        activePromises.add(jobPromise);
+        continue;
+      }
+    }
+
+    await sleep(config.WORKER_POLL_INTERVAL_MS);
+  }
 }
 
 main().catch((err: unknown) => {
