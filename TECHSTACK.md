@@ -1,0 +1,59 @@
+---
+
+### 3. `TECHSTACK.md` (Save in repository root `/TECHSTACK.md`)
+
+```markdown
+# TECHSTACK.md — Approved Dependencies, Versions & Infrastructure (v1.0)
+
+---
+
+## 1. Monorepo & Tooling
+* **Package Manager:** `pnpm` `9.x` (`pnpm-workspace.yaml`)
+* **Language:** TypeScript `5.7+` (`strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`)
+* **Runtime:** Node.js `22 LTS`
+* **Quality & Tests:** ESLint `9.x`, Prettier `3.x`, Vitest `2.x`, Playwright Test (for E2E smoke checks)
+
+---
+
+## 2. Control Plane (`/apps/web`)
+* **UI:** React `19.x`, Vite `6.x`, Tailwind CSS `3.4+`, `shadcn/ui`, `lucide-react`
+* **State & Data:** `@tanstack/react-query` `5.x`, `@supabase/supabase-js` `2.x`, `react-router-dom` `7.x`
+* **Auth & Orgs:** Clerk (`@clerk/clerk-react`) with organization claims synced to Supabase JWT (`org_id`, `org_role`)
+* **Hosting:** Netlify or Vercel (SPA + edge/serverless webhook receiver)
+
+---
+
+## 3. Execution Plane (`/apps/worker`)
+* **Base Image:** `mcr.microsoft.com/playwright:v1.49.0-noble`
+* **Automation & AI:** `playwright` `1.49+`, `@google/genai` (Structured Outputs)
+* **Media & Diffing:** `sharp` (`WebP` Q80, max `1280x720`), `pixelmatch` + `pngjs` (deterministic pixel-diff ratio alongside Gemini visual critique)
+* **Security & Telemetry:** Node `crypto` (AES-256-GCM envelope decryption), `pino` `9.x`, OpenTelemetry / Prometheus `/metrics` health endpoint
+* **Hosting:** Render / Railway / Fly.io (autoscaled Docker worker replicas)
+
+---
+
+## 4. Shared Package (`/packages/shared`)
+* **Validation & Crypto Helpers:** `zod` `3.24+`, SSRF/IPv6 CIDR validators, redaction helpers, `tsup` dual ESM/CJS build
+
+---
+
+## 5. Environment Variables (`.env.example`)
+
+```bash
+# Control Plane (apps/web)
+VITE_SUPABASE_URL=[https://your-project.supabase.co](https://your-project.supabase.co)
+VITE_SUPABASE_ANON_KEY=your-anon-key
+VITE_CLERK_PUBLISHABLE_KEY=pk_test_...
+
+# Webhook Ingress (Serverless / Edge)
+GITHUB_WEBHOOK_SECRET=whsec_...
+SUPABASE_URL=[https://your-project.supabase.co](https://your-project.supabase.co)
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+
+# Execution Plane (apps/worker)
+GEMINI_API_KEY=your-gemini-api-key
+SECRETS_ENCRYPTION_KEY_HEX=64-hex-char-256-bit-key
+WORKER_POLL_INTERVAL_MS=1500
+WORKER_MAX_CONCURRENCY=2
+WORKER_LEASE_SECONDS=60
+METRICS_PORT=9090
