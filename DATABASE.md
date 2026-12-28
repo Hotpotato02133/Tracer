@@ -3,9 +3,10 @@
 ### 4. `DATABASE.md` (Save in repository root `/DATABASE.md`)
 
 ```markdown
-# DATABASE.md — Production PostgreSQL Schema, Org RBAC, Leases & Audit Logs (v1.0)
+# DATABASE.md — Production PostgreSQL Schema, Org RBAC, Leases & Audit Logs (v1.0 — \$0 Only)
 
-> **Migration Path:** `supabase/migrations/0001_init_tracer.sql` + `0002_v1_orgs_secrets_webhooks.sql`
+> **Migration Path:** `supabase/migrations/0001_init_tracer.sql` + `0002_v1_orgs_secrets_webhooks.sql`  
+> **\$0 Free-Tier Constraint:** Designed to fit inside **Supabase Free Tier** (500 MB PostgreSQL, 1 GB Storage). Default org limits (`plan_tier = 'free'`, `max_concurrent_runs = 1`, `monthly_run_quota = 100`, `retention_days = 7`) protect free-tier storage, compute, and egress. No paid DB add-ons or external queues (uses Postgres `FOR UPDATE SKIP LOCKED`).
 
 ---
 
@@ -20,10 +21,10 @@ create table public.organizations (
   id uuid primary key default uuid_generate_v4(),
   name text not null check (char_length(name) between 1 and 120),
   slug text not null unique,
-  plan_tier text not null default 'pro' check (plan_tier in ('free', 'pro', 'team', 'enterprise')),
-  max_concurrent_runs int not null default 3,
-  monthly_run_quota int not null default 1000,
-  retention_days int not null default 30,
+  plan_tier text not null default 'free' check (plan_tier in ('free', 'pro', 'team', 'enterprise')),
+  max_concurrent_runs int not null default 1,
+  monthly_run_quota int not null default 100,
+  retention_days int not null default 7,
   created_at timestamptz not null default now()
 );
 

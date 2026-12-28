@@ -3,7 +3,9 @@
 ### 3. `TECHSTACK.md` (Save in repository root `/TECHSTACK.md`)
 
 ```markdown
-# TECHSTACK.md — Approved Dependencies, Versions & Infrastructure (v1.0)
+# TECHSTACK.md — Approved Dependencies, Versions & \$0 Infrastructure (v1.0)
+
+> **Budget Policy:** **\$0/month strictly enforced.** Every dependency, API, and hosting option listed below must work on a free tier or locally with no credit card or paid subscription required.
 
 ---
 
@@ -18,17 +20,24 @@
 ## 2. Control Plane (`/apps/web`)
 * **UI:** React `19.x`, Vite `6.x`, Tailwind CSS `3.4+`, `shadcn/ui`, `lucide-react`
 * **State & Data:** `@tanstack/react-query` `5.x`, `@supabase/supabase-js` `2.x`, `react-router-dom` `7.x`
-* **Auth & Orgs:** Clerk (`@clerk/clerk-react`) with organization claims synced to Supabase JWT (`org_id`, `org_role`)
-* **Hosting:** Netlify or Vercel (SPA + edge/serverless webhook receiver)
+* **Auth & Orgs:** Clerk **Free Tier** (`@clerk/clerk-react`, up to 10k MAU, \$0/mo) with organization claims synced to Supabase JWT (`org_id`, `org_role`), plus zero-login Sandbox Mode fallback
+* **Hosting:** Vercel Hobby / Netlify Free / Cloudflare Pages Free (\$0/mo SPA + free serverless/edge webhook receiver)
 
 ---
 
 ## 3. Execution Plane (`/apps/worker`)
-* **Base Image:** `mcr.microsoft.com/playwright:v1.49.0-noble`
-* **Automation & AI:** `playwright` `1.49+`, `@google/genai` (Structured Outputs)
-* **Media & Diffing:** `sharp` (`WebP` Q80, max `1280x720`), `pixelmatch` + `pngjs` (deterministic pixel-diff ratio alongside Gemini visual critique)
-* **Security & Telemetry:** Node `crypto` (AES-256-GCM envelope decryption), `pino` `9.x`, OpenTelemetry / Prometheus `/metrics` health endpoint
-* **Hosting:** Render / Railway / Fly.io (autoscaled Docker worker replicas)
+* **Base Image:** `mcr.microsoft.com/playwright:v1.49.0-noble` (open-source, \$0)
+* **Automation & AI:** `playwright` `1.49+` (local Chromium, no paid cloud browsers), `@google/genai` (**Gemini API Free Tier** via Google AI Studio, `gemini-2.5-flash`, \$0/mo)
+* **Media & Diffing:** `sharp` (`WebP` Q80, max `1280x720`), `pixelmatch` + `pngjs` (deterministic local pixel-diff ratio alongside Gemini visual critique)
+* **Security & Telemetry:** Node `crypto` (AES-256-GCM envelope decryption), `pino` `9.x` (stdout JSON logs), self-hosted Prometheus `/metrics` + `/healthz` endpoint (no paid APM SaaS)
+* **Hosting:** Local Docker, **GitHub Actions Free Tier**, or always-free/free-tier container host (Render Free / Oracle Cloud Always Free) — **no paid autoscaling**
+
+---
+
+## 4. Database, Queue & Storage (\$0 Tier)
+* **Provider:** Supabase **Free Tier** (\$0/mo — 500 MB PostgreSQL, 1 GB Storage, 2 GB egress)
+* **Queue:** Built-in PostgreSQL `FOR UPDATE SKIP LOCKED` (zero paid Redis/SQS/brokers)
+* **CI/CD:** GitHub Actions Free Tier (\$0/mo for public repos; 2,000 mins/mo private)
 
 ---
 
