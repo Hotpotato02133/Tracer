@@ -18,12 +18,12 @@
 - [x] Planner Agent (Gemini API Free Tier `gemini-2.5-flash`), pruned accessibility-tree self-healing (`status = 'healed'`), and Playwright trace export.
 
 ## Milestone 3: CI/CD Webhooks & Hybrid Visual Regression (\$0 Tier)
-- [ ] HMAC-verified GitHub/GitLab PR webhook ingress (free serverless/edge function) enqueuing runs with `git_sha` and `pr_number`.
-- [ ] Outbound `webhook_deliveries` retry queue in Postgres with exponential backoff and dead-letter tracking.
-- [ ] Baseline local `pixelmatch` diffing (\$0) + side-by-side Time-Travel Replay diff inspector.
+- [x] HMAC-verified GitHub/GitLab PR webhook verification helpers (timing-safe SHA-256 / token) and PR/MR payload parsing.
+- [x] Outbound `webhook_deliveries` retry queue in Postgres with exponential backoff and dead-letter tracking.
+- [x] Baseline local `pixelmatch` diffing (\$0) + side-by-side Time-Travel Replay diff inspector.
 
 ## Milestone 4: Observability, Retention & Recruiter Sandbox (\$0 Tier)
-- [ ] Self-hosted `/metrics` endpoint + structured `pino` stdout logs (no paid APM SaaS) + `audit_logs` for mutations and secret access.
-- [ ] Scheduled artifact retention/cleanup job enforcing `organizations.retention_days` (default `7` days to stay under Supabase Free Tier 1 GB Storage).
-- [ ] Zero-login `is_public_demo` sandbox + strictly rate-limited live demo re-run (protects free Gemini/Supabase quotas) + architecture README.
+- [x] Self-hosted `/metrics` endpoint + structured `pino` stdout logs (no paid APM SaaS) + `audit_logs` UI.
+- [x] Scheduled artifact retention/cleanup job enforcing `organizations.retention_days` (default `7` days to stay under Supabase Free Tier 1 GB Storage).
+- [x] Zero-login `is_public_demo` sandbox + CI workflow (`.github/workflows/ci.yml`) + architecture `README.md`.
 ```
