@@ -8,7 +8,7 @@ import {
   DEMO_STEPS,
   DEMO_SUITE,
 } from '../lib/demoData';
-import { usePublicSupabase } from '../lib/supabase';
+import { useSupabaseAuth } from '../lib/SupabaseAuthProvider';
 
 export interface DemoSandboxBundle {
   suite: TestSuite;
@@ -18,10 +18,10 @@ export interface DemoSandboxBundle {
 }
 
 export function useDemoSandbox() {
-  const supabase = usePublicSupabase();
+  const { client: supabase, isAuthed, orgId } = useSupabaseAuth();
 
   return useQuery<DemoSandboxBundle>({
-    queryKey: ['demo-sandbox', Boolean(supabase)],
+    queryKey: ['demo-sandbox', Boolean(supabase), isAuthed, orgId],
     queryFn: async () => {
       if (!supabase) {
         return {
@@ -73,10 +73,10 @@ export function useDemoSandbox() {
 }
 
 export function useProjects() {
-  const supabase = usePublicSupabase();
+  const { client: supabase, isAuthed, orgId } = useSupabaseAuth();
 
   return useQuery<Project[]>({
-    queryKey: ['projects', Boolean(supabase)],
+    queryKey: ['projects', Boolean(supabase), isAuthed, orgId],
     queryFn: async () => {
       if (!supabase) return [DEMO_PROJECT];
       const { data, error } = await supabase
@@ -90,10 +90,10 @@ export function useProjects() {
 }
 
 export function useTestSuites(projectId: string | undefined) {
-  const supabase = usePublicSupabase();
+  const { client: supabase, isAuthed, orgId } = useSupabaseAuth();
 
   return useQuery<TestSuite[]>({
-    queryKey: ['test-suites', projectId, Boolean(supabase)],
+    queryKey: ['test-suites', projectId, Boolean(supabase), isAuthed, orgId],
     enabled: Boolean(projectId),
     queryFn: async () => {
       if (!supabase || !projectId) return [DEMO_SUITE];
@@ -109,10 +109,10 @@ export function useTestSuites(projectId: string | undefined) {
 }
 
 export function useSecretMetadata() {
-  const supabase = usePublicSupabase();
+  const { client: supabase, isAuthed, orgId } = useSupabaseAuth();
 
   return useQuery<Array<Pick<TestSecret, 'id' | 'key_name' | 'key_version' | 'updated_at'>>>({
-    queryKey: ['test-secrets-meta', Boolean(supabase)],
+    queryKey: ['test-secrets-meta', Boolean(supabase), isAuthed, orgId],
     queryFn: async () => {
       if (!supabase) return DEMO_SECRETS;
       // Never select ciphertext, iv, or auth_tag in the browser
@@ -127,10 +127,10 @@ export function useSecretMetadata() {
 }
 
 export function useAuditLogs() {
-  const supabase = usePublicSupabase();
+  const { client: supabase, isAuthed, orgId } = useSupabaseAuth();
 
   return useQuery<AuditLog[]>({
-    queryKey: ['audit-logs', Boolean(supabase)],
+    queryKey: ['audit-logs', Boolean(supabase), isAuthed, orgId],
     queryFn: async () => {
       if (!supabase) return DEMO_AUDIT_LOGS;
       const { data, error } = await supabase

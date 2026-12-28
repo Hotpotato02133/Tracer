@@ -1,22 +1,56 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useSecretMetadata } from '../hooks/useTracerData';
+import { useSupabaseAuth } from '../lib/SupabaseAuthProvider';
 
 export function SecretsVaultPage() {
+  const queryClient = useQueryClient();
+  const { client: supabase, isAuthed, orgRole } = useSupabaseAuth();
   const { data: secrets = [] } = useSecretMetadata();
   const [keyName, setKeyName] = useState('');
   const [secretValue, setSecretValue] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const handleSubmit = (e: FormEvent) => {
+  const normalizedRole = orgRole?.replace(/^org:/, '') ?? null;
+  const canWrite = !isAuthed || normalizedRole === 'owner' || normalizedRole === 'admin';
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
     const normalizedKey = keyName.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
     if (!normalizedKey || !secretValue) return;
-    setStatusMessage(
-      `Ready to encrypt "${normalizedKey}" via server-side AES-256-GCM endpoint (plaintext cleared from form).`,
-    );
+
+    const valueToSend = secretValue;
     setKeyName('');
     setSecretValue('');
+
+    if (!supabase || !isAuthed) {
+      setStatusMessage(
+        `Sandbox preview: "${normalizedKey}" cleared from form. Sign in with Clerk + Supabase to encrypt via secrets-upsert Edge Function.`,
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('secrets-upsert', {
+        body: { key_name: normalizedKey, value: valueToSend },
+      });
+      if (error) {
+        setErrorMessage(`Failed to store secret: ${error.message}`);
+        return;
+      }
+      const version = (data as { key_version?: number } | null)?.key_version ?? 1;
+      setStatusMessage(`Encrypted and stored "${normalizedKey}" (v${version}).`);
+      await queryClient.invalidateQueries({ queryKey: ['test-secrets-meta'] });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unexpected error storing secret');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -64,11 +98,18 @@ export function SecretsVaultPage() {
         </div>
         <button
           type="submit"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors"
+          disabled={isSubmitting || !canWrite}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition-colors"
         >
           <Lock className="h-4 w-4" />
-          <span>Encrypt &amp; Store</span>
+          <span>{isSubmitting ? 'Encrypting...' : 'Encrypt & Store'}</span>
         </button>
+        {!canWrite && (
+          <p className="text-xs text-amber-400">
+            Read-only: only organization owners and admins can add or rotate secrets.
+          </p>
+        )}
+        {errorMessage && <p className="text-xs text-rose-400">{errorMessage}</p>}
         {statusMessage && <p className="text-xs text-emerald-400">{statusMessage}</p>}
       </form>
 

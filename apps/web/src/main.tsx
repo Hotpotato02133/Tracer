@@ -6,6 +6,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import './index.css';
 import { hasClerkConfig, webEnv } from './lib/env';
+import { ClerkSupabaseProvider, PublicSupabaseProvider } from './lib/SupabaseAuthProvider';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -27,9 +28,11 @@ const appTree = (
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {hasClerkConfig && webEnv.clerkPublishableKey ? (
-      <ClerkProvider publishableKey={webEnv.clerkPublishableKey}>{appTree}</ClerkProvider>
+      <ClerkProvider publishableKey={webEnv.clerkPublishableKey}>
+        <ClerkSupabaseProvider>{appTree}</ClerkSupabaseProvider>
+      </ClerkProvider>
     ) : (
-      appTree
+      <PublicSupabaseProvider>{appTree}</PublicSupabaseProvider>
     )}
   </StrictMode>,
 );
