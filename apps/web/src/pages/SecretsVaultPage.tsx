@@ -7,7 +7,7 @@ import { useSupabaseAuth } from '../lib/SupabaseAuthProvider';
 export function SecretsVaultPage() {
   const queryClient = useQueryClient();
   const { client: supabase, isAuthed, orgRole } = useSupabaseAuth();
-  const { data: secrets = [] } = useSecretMetadata();
+  const { data: secrets = [], isError } = useSecretMetadata();
   const [keyName, setKeyName] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -20,6 +20,7 @@ export function SecretsVaultPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setStatusMessage(null);
     const normalizedKey = keyName.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
     if (!normalizedKey || !secretValue) return;
 
@@ -55,6 +56,10 @@ export function SecretsVaultPage() {
 
   return (
     <div className="space-y-6">
+      {isError && (
+        <p className="text-sm text-rose-400">Could not load your secrets. Try again in a moment.</p>
+      )}
+
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Encrypted Secrets Vault</h1>
         <p className="text-sm text-slate-400 mt-1">

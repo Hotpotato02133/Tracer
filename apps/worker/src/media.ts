@@ -10,15 +10,16 @@ export async function compressToWebp(pngBuffer: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
+/** Decodes a stored screenshot so current and baseline images are compared at the same size. */
+export async function decodeToPng(image: Buffer): Promise<Buffer> {
+  return sharp(image).png().toBuffer();
+}
+
 export async function fetchBaselineAsPng(url: string): Promise<Buffer | null> {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return null;
-    const raw = Buffer.from(await res.arrayBuffer());
-    return await sharp(raw)
-      .resize({ width: 1280, height: 720, fit: 'inside', withoutEnlargement: true })
-      .png()
-      .toBuffer();
+    return await decodeToPng(Buffer.from(await res.arrayBuffer()));
   } catch {
     return null;
   }

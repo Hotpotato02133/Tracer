@@ -19,10 +19,12 @@ function validatePublicHttpUrl(rawUrl: string): string | null {
 }
 
 export function ProjectsPage() {
-  const { data: projects = [] } = useProjects();
+  const { data: projects = [], isError: projectsFailed } = useProjects();
   const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(undefined);
   const activeProjectId = selectedProjectId ?? projects[0]?.id;
-  const { data: suites = [] } = useTestSuites(activeProjectId);
+  const { data: suites = [], isError: suitesFailed } = useTestSuites(activeProjectId);
+
+  const isError = projectsFailed || suitesFailed;
 
   const [newUrl, setNewUrl] = useState('');
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -46,6 +48,10 @@ export function ProjectsPage() {
           Organization-scoped applications, viewport targets, and natural-language QA suites.
         </p>
       </div>
+
+      {isError && (
+        <p className="text-sm text-rose-400">Could not load your projects. Try again in a moment.</p>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {projects.map((project) => (

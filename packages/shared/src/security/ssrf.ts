@@ -84,9 +84,9 @@ export function isPrivateOrReservedIp(ip: string): boolean {
       }
     }
 
-    if (noZone === '::' || noZone === '::1' || noZone === '0:0:0:0:0:0:0:1') {
-      return true;
-    }
+    if (noZone === '0:0:0:0:0:0:0:1') return true;
+    // ::/96 (unspecified, loopback, IPv4-compatible) and 64:ff9b::/96 (NAT64) can reach IPv4 hosts
+    if (noZone.startsWith('::') || noZone.startsWith('64:ff9b:')) return true;
 
     // Parse first hextet for prefix checks: fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast)
     const firstHextet = Number.parseInt(noZone.split(':')[0] || '0', 16);
@@ -115,7 +115,8 @@ export function validateExternalUrl(rawUrl: string): URL {
     throw new SsrfValidationError('URLs containing embedded credentials are not allowed');
   }
 
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  // Strip the root dot too: 'localhost.' resolves the same as 'localhost'
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!hostname) {
     throw new SsrfValidationError('URL hostname is required');
   }

@@ -72,18 +72,20 @@ export function useDemoSandbox() {
   });
 }
 
+// Demo data is for visitors only. Signed-in users get their real rows, or a visible error.
+
 export function useProjects() {
   const { client: supabase, isAuthed, orgId } = useSupabaseAuth();
 
   return useQuery<Project[]>({
     queryKey: ['projects', Boolean(supabase), isAuthed, orgId],
     queryFn: async () => {
-      if (!supabase) return [DEMO_PROJECT];
+      if (!supabase || !isAuthed) return [DEMO_PROJECT];
       const { data, error } = await supabase
         .from('projects')
         .select('*')
         .order('created_at', { ascending: false });
-      if (error || !data || data.length === 0) return [DEMO_PROJECT];
+      if (error) throw error;
       return data as Project[];
     },
   });
@@ -96,13 +98,13 @@ export function useTestSuites(projectId: string | undefined) {
     queryKey: ['test-suites', projectId, Boolean(supabase), isAuthed, orgId],
     enabled: Boolean(projectId),
     queryFn: async () => {
-      if (!supabase || !projectId) return [DEMO_SUITE];
+      if (!supabase || !isAuthed) return [DEMO_SUITE];
       const { data, error } = await supabase
         .from('test_suites')
         .select('*')
         .eq('project_id', projectId)
         .order('created_at', { ascending: false });
-      if (error || !data || data.length === 0) return [DEMO_SUITE];
+      if (error) throw error;
       return data as TestSuite[];
     },
   });
@@ -114,13 +116,13 @@ export function useSecretMetadata() {
   return useQuery<Array<Pick<TestSecret, 'id' | 'key_name' | 'key_version' | 'updated_at'>>>({
     queryKey: ['test-secrets-meta', Boolean(supabase), isAuthed, orgId],
     queryFn: async () => {
-      if (!supabase) return DEMO_SECRETS;
+      if (!supabase || !isAuthed) return DEMO_SECRETS;
       // Never select ciphertext, iv, or auth_tag in the browser
       const { data, error } = await supabase
         .from('test_secrets')
         .select('id, key_name, key_version, updated_at')
         .order('key_name', { ascending: true });
-      if (error || !data) return DEMO_SECRETS;
+      if (error) throw error;
       return data as Array<Pick<TestSecret, 'id' | 'key_name' | 'key_version' | 'updated_at'>>;
     },
   });
@@ -132,13 +134,13 @@ export function useAuditLogs() {
   return useQuery<AuditLog[]>({
     queryKey: ['audit-logs', Boolean(supabase), isAuthed, orgId],
     queryFn: async () => {
-      if (!supabase) return DEMO_AUDIT_LOGS;
+      if (!supabase || !isAuthed) return DEMO_AUDIT_LOGS;
       const { data, error } = await supabase
         .from('audit_logs')
         .select('*')
         .order('created_at', { ascending: false })
         .limit(50);
-      if (error || !data) return DEMO_AUDIT_LOGS;
+      if (error) throw error;
       return data as AuditLog[];
     },
   });

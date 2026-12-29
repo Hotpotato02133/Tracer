@@ -11,6 +11,14 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+const UNIQUE_VIOLATION = '23505';
+
+interface OrgContext {
+  actor_id: string | null;
+  org_id: string | null;
+  org_role: string | null;
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -19,7 +27,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function hexToBytes(hex: string): Uint8Array {
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   const trimmed = hex.trim();
   if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) {
     throw new Error('SECRETS_ENCRYPTION_KEY_HEX must be a 64-character hex string');
@@ -60,16 +68,11 @@ async function encryptAesGcm(
   };
 }
 
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const base64 = parts[1]!.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
-    return JSON.parse(atob(padded)) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
+function json(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+  });
 }
 
 Deno.serve(async (req: Request) => {
@@ -78,131 +81,135 @@ Deno.serve(async (req: Request) => {
   }
 
   if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    return json(405, { error: 'Method not allowed' });
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   const encryptionKeyHex = Deno.env.get('SECRETS_ENCRYPTION_KEY_HEX');
 
-  if (!supabaseUrl || !serviceRoleKey || !encryptionKeyHex) {
-    return new Response(JSON.stringify({ error: 'Server secret configuration missing' }), {
-      status: 500,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+  if (!supabaseUrl || !anonKey || !serviceRoleKey || !encryptionKeyHex) {
+    return json(500, { error: 'Server secret configuration missing' });
   }
 
   const authHeader = req.headers.get('Authorization') ?? '';
   if (!authHeader.startsWith('Bearer ')) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-      status: 401,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    return json(401, { error: 'Unauthorized' });
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  const claims = decodeJwtPayload(token);
-  const actorId = typeof claims?.sub === 'string' ? claims.sub : null;
-  const orgId = typeof claims?.org_id === 'string' ? claims.org_id : null;
-  const rawOrgRole = typeof claims?.org_role === 'string' ? claims.org_role : null;
-  const orgRole = rawOrgRole ? rawOrgRole.replace(/^org:/, '') : null;
+  // Never trust claims decoded here: PostgREST verifies the JWT signature before running the RPC,
+  // and the RPC maps the Clerk organization to its Tracer org uuid.
+  const callerClient = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: authHeader } },
+    auth: { persistSession: false },
+  });
+  const { data: contextRows, error: contextErr } = await callerClient.rpc('current_org_context');
+  if (contextErr) {
+    return json(401, { error: 'Unauthorized' });
+  }
+  const context = (contextRows as OrgContext[] | null)?.[0];
+  const actorId = context?.actor_id;
+  const orgId = context?.org_id;
 
-  if (!actorId || !orgId) {
-    return new Response(JSON.stringify({ error: 'Missing org_id or sub claim in JWT' }), {
-      status: 401,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+  if (!actorId) {
+    return json(401, { error: 'Unauthorized' });
+  }
+  if (!orgId) {
+    return json(403, { error: 'Your organization is not linked to a Tracer workspace' });
+  }
+  if (context.org_role !== 'owner' && context.org_role !== 'admin') {
+    return json(403, { error: 'Forbidden: owner or admin role required' });
   }
 
-  if (orgRole !== 'owner' && orgRole !== 'admin') {
-    return new Response(JSON.stringify({ error: 'Forbidden: owner or admin role required' }), {
-      status: 403,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
-  }
-
-  let body: { key_name?: unknown; value?: unknown; project_id?: unknown };
+  let body: { key_name?: unknown; value?: unknown; project_id?: unknown } | null;
   try {
-    body = (await req.json()) as { key_name?: unknown; value?: unknown; project_id?: unknown };
+    body = await req.json();
   } catch {
-    return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
-      status: 400,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    return json(400, { error: 'Invalid JSON body' });
   }
 
-  const rawKeyName = typeof body.key_name === 'string' ? body.key_name : '';
+  const rawKeyName = typeof body?.key_name === 'string' ? body.key_name : '';
   const keyName = rawKeyName.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-  const secretValue = typeof body.value === 'string' ? body.value : '';
-  const projectId = typeof body.project_id === 'string' && body.project_id.length > 0 ? body.project_id : null;
+  const secretValue = typeof body?.value === 'string' ? body.value : '';
+  const projectId =
+    typeof body?.project_id === 'string' && body.project_id.length > 0 ? body.project_id : null;
 
   if (!keyName || !secretValue) {
-    return new Response(JSON.stringify({ error: 'key_name and value are required' }), {
-      status: 400,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    return json(400, { error: 'key_name and value are required' });
   }
 
-  const supabase = createClient(supabaseUrl, serviceRoleKey);
+  const supabase = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
+
+  // The service role bypasses RLS, so project ownership has to be checked explicitly
+  if (projectId) {
+    const { data: project } = await supabase
+      .from('projects')
+      .select('id')
+      .eq('id', projectId)
+      .eq('org_id', orgId)
+      .maybeSingle();
+    if (!project) {
+      return json(404, { error: 'Project not found' });
+    }
+  }
 
   // Check existing version for rotation tracking
-  let existingQuery = supabase
+  const existingQuery = supabase
     .from('test_secrets')
     .select('id, key_version')
     .eq('org_id', orgId)
     .eq('key_name', keyName);
 
-  existingQuery = projectId
+  const { data: existing, error: existingErr } = await (projectId
     ? existingQuery.eq('project_id', projectId)
-    : existingQuery.is('project_id', null);
+    : existingQuery.is('project_id', null)
+  ).maybeSingle();
 
-  const { data: existing } = await existingQuery.maybeSingle();
+  if (existingErr) {
+    console.error('secret lookup failed', existingErr.message);
+    return json(500, { error: 'Failed to store secret' });
+  }
+
   const nextVersion = existing ? Number(existing.key_version) + 1 : 1;
-
   const encrypted = await encryptAesGcm(secretValue, encryptionKeyHex, orgId);
 
   if (existing) {
-    const { error: updateErr } = await supabase
+    // Matching on key_version makes concurrent rotations conflict instead of overwriting each other
+    const { data: updated, error: updateErr } = await supabase
       .from('test_secrets')
-      .update({
-        ciphertext: encrypted.ciphertext,
-        iv: encrypted.iv,
-        auth_tag: encrypted.auth_tag,
-        key_version: nextVersion,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', existing.id);
+      .update({ ...encrypted, key_version: nextVersion, updated_at: new Date().toISOString() })
+      .eq('id', existing.id)
+      .eq('key_version', existing.key_version)
+      .select('id');
 
     if (updateErr) {
-      return new Response(JSON.stringify({ error: updateErr.message }), {
-        status: 500,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
+      console.error('secret update failed', updateErr.message);
+      return json(500, { error: 'Failed to store secret' });
+    }
+    if (!updated || updated.length === 0) {
+      return json(409, { error: 'Secret was changed by someone else; try again' });
     }
   } else {
     const { error: insertErr } = await supabase.from('test_secrets').insert({
+      ...encrypted,
       org_id: orgId,
       project_id: projectId,
       key_name: keyName,
-      ciphertext: encrypted.ciphertext,
-      iv: encrypted.iv,
-      auth_tag: encrypted.auth_tag,
       key_version: nextVersion,
       created_by: actorId,
     });
 
+    if (insertErr?.code === UNIQUE_VIOLATION) {
+      return json(409, { error: 'Secret was changed by someone else; try again' });
+    }
     if (insertErr) {
-      return new Response(JSON.stringify({ error: insertErr.message }), {
-        status: 500,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
+      console.error('secret insert failed', insertErr.message);
+      return json(500, { error: 'Failed to store secret' });
     }
   }
 
-  await supabase.from('audit_logs').insert({
+  const { error: auditErr } = await supabase.from('audit_logs').insert({
     org_id: orgId,
     actor_id: actorId,
     action: existing ? 'secret.rotated' : 'secret.created',
@@ -210,12 +217,9 @@ Deno.serve(async (req: Request) => {
     resource_id: keyName,
     metadata: { key_version: nextVersion, project_id: projectId },
   });
+  if (auditErr) {
+    console.error('audit log insert failed', auditErr.message);
+  }
 
-  return new Response(
-    JSON.stringify({ ok: true, key_name: keyName, key_version: nextVersion }),
-    {
-      status: 200,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    },
-  );
+  return json(200, { ok: true, key_name: keyName, key_version: nextVersion });
 });

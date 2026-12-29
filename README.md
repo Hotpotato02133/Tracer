@@ -45,7 +45,7 @@ tracer/
 ├── packages/
 │   └── shared/         # Zod AI schemas, DB types, SSRF/DNS validator, AES-256-GCM crypto, redaction
 ├── supabase/
-│   ├── migrations/     # 0001_init_tracer.sql, 0002_v1_orgs_secrets_webhooks.sql
+│   ├── migrations/     # 0001_init, 0002_v1_orgs_secrets_webhooks, 0003_auth_queue_hardening
 │   └── seed.sql        # Pre-seeded public demo org, suite, and sample run
 └── .github/workflows/  # Free-tier GitHub Actions CI
 ```
@@ -74,8 +74,8 @@ Open `http://localhost:5173` to inspect the pre-seeded Recruiter Sandbox, Time-T
 
 ### 3. Connect Free-Tier Services (Optional Full Stack)
 Copy `.env.example` to `.env` and fill in your free-tier keys:
-1. **Supabase Free Tier:** Create a project, run `supabase/migrations/0001_init_tracer.sql`, `0002_v1_orgs_secrets_webhooks.sql`, and `supabase/seed.sql`, then create the `tracer-artifacts` storage bucket.
-2. **Clerk Free Tier:** Create an app, enable Organizations, and configure a `supabase` JWT template emitting `org_id` and `org_role`.
+1. **Supabase Free Tier:** Create a project, run `supabase/migrations/0001_init_tracer.sql`, `0002_v1_orgs_secrets_webhooks.sql`, `0003_auth_queue_hardening.sql`, and `supabase/seed.sql`, then create the `tracer-artifacts` storage bucket.
+2. **Clerk Free Tier:** Create an app, enable Organizations, and configure a `supabase` JWT template emitting `org_id` and `org_role`. Link each Clerk organization to its Tracer org: `update organizations set clerk_org_id = 'org_...' where slug = '...';`
 3. **Google AI Studio (Gemini Free Tier):** Generate a free API key for `gemini-2.5-flash`.
 4. **Encryption Key:** Generate a 32-byte hex key (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
 
@@ -95,7 +95,7 @@ docker run --env-file .env -p 9090:9090 tracer-worker
 - **Free-Tier Defaults:** `plan_tier = 'free'`, `max_concurrent_runs = 1`, `monthly_run_quota = 100`, `retention_days = 7`.
 - **Multi-Tenant Isolation:** Org-scoped RLS on every table with `is_public_demo` read-only access for the recruiter sandbox.
 - **SSRF Protection:** IPv4/IPv6 CIDR and DNS-rebinding checks on target URLs, browser requests, and outbound webhooks.
-- **Secrets Safety:** Plaintext credentials are never sent to Gemini prompts or stored unencrypted; all secret values are redacted from logs, errors, and AI reasoning.
+- **Secrets Safety:** Plaintext credentials are never sent to Gemini prompts or stored unencrypted; all secret values are redacted from logs, errors, and AI reasoning. Fields filled from the vault are masked in screenshots, and no trace is recorded for runs that use secrets.
 - **Webhook Integrity:** Timing-safe HMAC-SHA256 verification for GitHub and token verification for GitLab.
 
 ## Deployment (\$0 Stack)

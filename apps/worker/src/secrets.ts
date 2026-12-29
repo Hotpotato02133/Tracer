@@ -12,7 +12,12 @@ export function resolveSecretsInMemory(
   const byKey = new Map<string, string>();
   const values: string[] = [];
 
-  for (const record of records) {
+  // Org-wide secrets first, so a project-level secret with the same key overrides them
+  const ordered = [...records].sort(
+    (a, b) => Number(a.project_id !== null) - Number(b.project_id !== null),
+  );
+
+  for (const record of ordered) {
     let plaintext: string;
     try {
       plaintext = decryptSecret(record, encryptionKeyHex, record.org_id);

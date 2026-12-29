@@ -9,6 +9,7 @@ export interface Organization {
   id: string;
   name: string;
   slug: string;
+  clerk_org_id: string | null;
   plan_tier: PlanTier;
   max_concurrent_runs: number;
   monthly_run_quota: number;
@@ -108,6 +109,7 @@ export interface WebhookDelivery {
   max_attempts: number;
   next_attempt_at: string;
   delivered_at: string | null;
+  dead_lettered_at: string | null;
   last_error: string | null;
   created_at: string;
 }

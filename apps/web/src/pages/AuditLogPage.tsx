@@ -1,7 +1,7 @@
 import { useAuditLogs } from '../hooks/useTracerData';
 
 export function AuditLogPage() {
-  const { data: logs = [] } = useAuditLogs();
+  const { data: logs = [], isError } = useAuditLogs();
 
   return (
     <div className="space-y-6">
@@ -11,6 +11,10 @@ export function AuditLogPage() {
           Append-only record of organization mutations, run triggers, and secret rotations.
         </p>
       </div>
+
+      {isError && (
+        <p className="text-sm text-rose-400">Could not load the audit log. Try again in a moment.</p>
+      )}
 
       <div className="rounded-lg border border-slate-800 overflow-hidden">
         <table className="w-full text-left text-sm">

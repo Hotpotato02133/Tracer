@@ -19,7 +19,10 @@ export async function claimNextQueuedRun(
     p_lease_seconds: leaseSeconds,
   });
 
-  if (error || !Array.isArray(data) || data.length === 0) {
+  if (error) {
+    throw new Error(`Failed to claim next run: ${error.message}`);
+  }
+  if (!Array.isArray(data) || data.length === 0) {
     return null;
   }
 
@@ -41,6 +44,32 @@ export async function renewRunLease(
     .eq('status', 'running');
 }
 
+/**
+ * Writes a run's final state, but only while this worker still holds it. If the lease expired and
+ * the run was reclaimed, the other worker's result must not be overwritten.
+ */
+export async function finalizeRun(
+  supabase: SupabaseClient,
+  runId: string,
+  workerId: string,
+  result: Partial<TestRun> & Pick<TestRun, 'status'>,
+): Promise<void> {
+  const { data, error } = await supabase
+    .from('test_runs')
+    .update({ ...result, lease_expires_at: null, completed_at: new Date().toISOString() })
+    .eq('id', runId)
+    .eq('worker_id', workerId)
+    .eq('status', 'running')
+    .select('id');
+
+  if (error) {
+    throw new Error(`Failed to save run result: ${error.message}`);
+  }
+  if (!data || data.length === 0) {
+    throw new Error('Run is no longer leased by this worker; result discarded');
+  }
+}
+
 export async function reapStalledRuns(supabase: SupabaseClient): Promise<number> {
   const { data, error } = await supabase.rpc('reap_stalled_runs');
   if (error || typeof data !== 'number') {
@@ -58,8 +87,12 @@ export interface OrgQuotaStatus {
 export async function checkOrgQuota(
   supabase: SupabaseClient,
   orgId: string,
+  runId: string,
 ): Promise<OrgQuotaStatus | null> {
-  const { data, error } = await supabase.rpc('check_org_quota', { p_org_id: orgId });
+  const { data, error } = await supabase.rpc('check_org_quota', {
+    p_org_id: orgId,
+    p_run_id: runId,
+  });
   if (error || !Array.isArray(data) || data.length === 0) {
     return null;
   }
@@ -117,11 +150,15 @@ export async function fetchRunContext(
     );
   }
 
-  const { data: secrets } = await supabase
+  const { data: secrets, error: secretsErr } = await supabase
     .from('test_secrets')
     .select('*')
     .eq('org_id', typedProject.org_id)
     .or(`project_id.is.null,project_id.eq.${typedProject.id}`);
+
+  if (secretsErr) {
+    throw new Error(`Failed to load secrets: ${secretsErr.message}`);
+  }
 
   return {
     run,

@@ -2,6 +2,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Logger } from 'pino';
 
 const BUCKET_MARKER = '/tracer-artifacts/';
+// Two queries x 15 runs x 30 steps stays under PostgREST's 1,000-row response cap
+const MAX_RUNS_PER_QUERY = 15;
 
 export function extractStoragePath(publicUrl: string | null | undefined): string | null {
   if (!publicUrl) return null;
@@ -32,7 +34,8 @@ export async function cleanupExpiredArtifacts(
       Date.now() - Math.max(1, org.retention_days) * 86_400_000,
     ).toISOString();
 
-    const { data: expiredRuns, error: runsErr } = await supabase
+    // Runs that errored have screenshots but no trace, so look for either kind of artifact
+    const { data: tracedRuns, error: tracedErr } = await supabase
       .from('test_runs')
       .select(
         'id, trace_archive_url, test_suites!inner(project_id, projects!inner(org_id))',
@@ -40,17 +43,37 @@ export async function cleanupExpiredArtifacts(
       .eq('test_suites.projects.org_id', org.id)
       .lt('completed_at', cutoffIso)
       .not('trace_archive_url', 'is', null)
-      .limit(100);
+      .limit(MAX_RUNS_PER_QUERY);
 
-    if (runsErr || !expiredRuns || expiredRuns.length === 0) {
+    const { data: screenshotRuns, error: screenshotErr } = await supabase
+      .from('test_runs')
+      .select(
+        'id, trace_archive_url, run_steps!inner(id), test_suites!inner(project_id, projects!inner(org_id))',
+      )
+      .eq('test_suites.projects.org_id', org.id)
+      .lt('completed_at', cutoffIso)
+      .not('run_steps.screenshot_url', 'is', null)
+      .limit(MAX_RUNS_PER_QUERY);
+
+    const runsErr = tracedErr ?? screenshotErr;
+    if (runsErr) {
+      logger.warn({ orgId: org.id, err: runsErr.message }, 'Failed to list expired runs');
       continue;
     }
 
-    const runIds: string[] = [];
+    type ExpiredRun = { id: string; trace_archive_url: string | null };
+    const expiredRuns = new Map<string, ExpiredRun>();
+    for (const run of [...(tracedRuns ?? []), ...(screenshotRuns ?? [])] as ExpiredRun[]) {
+      expiredRuns.set(run.id, run);
+    }
+    if (expiredRuns.size === 0) {
+      continue;
+    }
+
+    const runIds = Array.from(expiredRuns.keys());
     const pathsToDelete: string[] = [];
 
-    for (const run of expiredRuns as Array<{ id: string; trace_archive_url: string | null }>) {
-      runIds.push(run.id);
+    for (const run of expiredRuns.values()) {
       const tracePath = extractStoragePath(run.trace_archive_url);
       if (tracePath) pathsToDelete.push(tracePath);
     }

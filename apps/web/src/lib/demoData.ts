@@ -12,6 +12,7 @@ export const DEMO_ORG: Organization = {
   id: '00000000-0000-0000-0000-000000000001',
   name: 'Tracer Demo Workspace',
   slug: 'tracer-demo',
+  clerk_org_id: null,
   plan_tier: 'free',
   max_concurrent_runs: 1,
   monthly_run_quota: 100,

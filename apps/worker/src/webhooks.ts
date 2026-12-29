@@ -116,6 +116,7 @@ export async function dispatchPendingWebhooks(
     .from('webhook_deliveries')
     .select('*')
     .is('delivered_at', null)
+    .is('dead_lettered_at', null)
     .lte('next_attempt_at', nowIso)
     .order('next_attempt_at', { ascending: true })
     .limit(20);
@@ -125,10 +126,6 @@ export async function dispatchPendingWebhooks(
   }
 
   for (const row of pending as WebhookDelivery[]) {
-    if (row.attempt_count >= row.max_attempts) {
-      continue;
-    }
-
     const nextAttemptCount = row.attempt_count + 1;
     try {
       await validateExternalUrlWithDns(row.target_url);
@@ -141,6 +138,8 @@ export async function dispatchPendingWebhooks(
           'X-Tracer-Delivery-Id': row.id,
         },
         body: JSON.stringify(row.payload),
+        // Redirects could point at internal hosts that skipped the SSRF check above
+        redirect: 'manual',
         signal: AbortSignal.timeout(10_000),
       });
 
@@ -170,6 +169,7 @@ export async function dispatchPendingWebhooks(
         .update({
           attempt_count: nextAttemptCount,
           next_attempt_at: nextAttemptAt,
+          dead_lettered_at: isDeadLetter ? new Date().toISOString() : null,
           last_error: errMsg.slice(0, 500),
         })
         .eq('id', row.id);

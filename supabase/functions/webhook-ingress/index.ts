@@ -4,7 +4,17 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.47.10';
 
-const ALLOWED_ACTIONS = new Set(['opened', 'synchronize', 'reopened', 'update']);
+const TRIGGER_ACTIONS = {
+  github: new Set(['opened', 'synchronize', 'reopened']),
+  gitlab: new Set(['open', 'reopen', 'update']),
+} as const;
+
+function json(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
 function timingSafeEqualStr(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -46,6 +56,7 @@ interface ParsedWebhook {
   gitSha: string;
   prNumber: number | null;
   action: string;
+  hasNewCommits: boolean;
 }
 
 function parseWebhook(provider: 'github' | 'gitlab', payload: Record<string, unknown>): ParsedWebhook | null {
@@ -60,12 +71,13 @@ function parseWebhook(provider: 'github' | 'gitlab', payload: Record<string, unk
       gitSha: pr.head.sha,
       prNumber: typeof pr.number === 'number' ? pr.number : null,
       action: typeof payload.action === 'string' ? payload.action : '',
+      hasNewCommits: true,
     };
   }
 
   const project = payload.project as { path_with_namespace?: unknown } | undefined;
   const attrs = payload.object_attributes as
-    | { action?: unknown; iid?: unknown; last_commit?: { id?: unknown } }
+    | { action?: unknown; iid?: unknown; oldrev?: unknown; last_commit?: { id?: unknown } }
     | undefined;
   if (!project || typeof project.path_with_namespace !== 'string' || !attrs || typeof attrs.last_commit?.id !== 'string') {
     return null;
@@ -75,15 +87,14 @@ function parseWebhook(provider: 'github' | 'gitlab', payload: Record<string, unk
     gitSha: attrs.last_commit.id,
     prNumber: typeof attrs.iid === 'number' ? attrs.iid : null,
     action: typeof attrs.action === 'string' ? attrs.action : '',
+    // GitLab also sends 'update' for label/title edits; only pushes carry oldrev
+    hasNewCommits: attrs.action !== 'update' || typeof attrs.oldrev === 'string',
   };
 }
 
 Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return json(405, { error: 'Method not allowed' });
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -92,10 +103,7 @@ Deno.serve(async (req: Request) => {
   const gitlabSecret = Deno.env.get('GITLAB_WEBHOOK_SECRET') ?? '';
 
   if (!supabaseUrl || !serviceRoleKey) {
-    return new Response(JSON.stringify({ error: 'Supabase configuration missing' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return json(500, { error: 'Supabase configuration missing' });
   }
 
   const rawBody = await req.text();
@@ -103,10 +111,7 @@ Deno.serve(async (req: Request) => {
   const isGitlab = req.headers.has('x-gitlab-token') || req.headers.has('x-gitlab-event');
 
   if (!isGithub && !isGitlab) {
-    return new Response(JSON.stringify({ error: 'Unsupported webhook provider' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return json(400, { error: 'Unsupported webhook provider' });
   }
 
   const provider: 'github' | 'gitlab' = isGithub ? 'github' : 'gitlab';
@@ -116,59 +121,64 @@ Deno.serve(async (req: Request) => {
       : timingSafeEqualStr(req.headers.get('x-gitlab-token') ?? '', gitlabSecret) && gitlabSecret.length > 0;
 
   if (!verified) {
-    return new Response(JSON.stringify({ error: 'Invalid webhook signature' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return json(401, { error: 'Invalid webhook signature' });
   }
 
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(rawBody) as Record<string, unknown>;
   } catch {
-    return new Response(JSON.stringify({ error: 'Invalid JSON payload' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return json(400, { error: 'Invalid JSON payload' });
   }
 
   const parsed = parseWebhook(provider, payload);
-  if (!parsed || !ALLOWED_ACTIONS.has(parsed.action)) {
-    return new Response(JSON.stringify({ ignored: true }), {
-      status: 202,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  if (!parsed || !TRIGGER_ACTIONS[provider].has(parsed.action) || !parsed.hasNewCommits) {
+    return json(202, { ignored: true });
   }
 
-  const supabase = createClient(supabaseUrl, serviceRoleKey);
-  const { data: projects } = await supabase
+  const supabase = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
+  const { data: projects, error: projectsErr } = await supabase
     .from('projects')
     .select('id, org_id')
     .eq('repo_full_name', parsed.repoFullName);
 
-  if (!projects || projects.length === 0) {
-    return new Response(JSON.stringify({ enqueued: 0, run_ids: [] }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  if (projectsErr) {
+    console.error('project lookup failed', projectsErr.message);
+    return json(500, { error: 'Failed to enqueue runs' });
   }
 
   const runIds: string[] = [];
+  let quotaSkipped = 0;
+  let failed = 0;
 
-  for (const project of projects as Array<{ id: string; org_id: string }>) {
-    const { data: quotaRows } = await supabase.rpc('check_org_quota', { p_org_id: project.org_id });
-    const allowed = Array.isArray(quotaRows) && quotaRows[0] ? Boolean(quotaRows[0].allowed) : true;
-    if (!allowed) {
-      continue;
-    }
-
-    const { data: suites } = await supabase
+  for (const project of (projects ?? []) as Array<{ id: string; org_id: string }>) {
+    const { data: suites, error: suitesErr } = await supabase
       .from('test_suites')
       .select('id')
       .eq('project_id', project.id);
 
-    for (const suite of (suites as Array<{ id: string }> | null) ?? []) {
-      const { data: inserted } = await supabase
+    if (suitesErr) {
+      console.error('suite lookup failed', suitesErr.message);
+      failed += 1;
+      continue;
+    }
+
+    for (const suite of suites as Array<{ id: string }>) {
+      // Checked per run: a project with many suites could otherwise overshoot its quota
+      const { data: quotaRows, error: quotaErr } = await supabase.rpc('check_org_quota', {
+        p_org_id: project.org_id,
+      });
+      if (quotaErr) {
+        console.error('quota check failed', quotaErr.message);
+        failed += 1;
+        continue;
+      }
+      if (!quotaRows?.[0]?.allowed) {
+        quotaSkipped += 1;
+        continue;
+      }
+
+      const { data: inserted, error: insertErr } = await supabase
         .from('test_runs')
         .insert({
           suite_id: suite.id,
@@ -180,14 +190,19 @@ Deno.serve(async (req: Request) => {
         .select('id')
         .single();
 
-      if (inserted?.id) {
-        runIds.push(inserted.id as string);
+      if (insertErr || !inserted) {
+        console.error('run insert failed', insertErr?.message);
+        failed += 1;
+        continue;
       }
+      runIds.push(inserted.id as string);
     }
   }
 
-  return new Response(JSON.stringify({ enqueued: runIds.length, run_ids: runIds }), {
-    status: 202,
-    headers: { 'Content-Type': 'application/json' },
+  return json(failed > 0 ? 500 : 202, {
+    enqueued: runIds.length,
+    run_ids: runIds,
+    quota_skipped: quotaSkipped,
+    failed,
   });
 });

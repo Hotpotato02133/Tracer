@@ -1,0 +1,8 @@
+project_id = "tracer"
+
+# GitHub/GitLab cannot send a Supabase JWT; the function verifies the HMAC signature / token itself.
+[functions.webhook-ingress]
+verify_jwt = false
+
+[functions.secrets-upsert]
+verify_jwt = true
