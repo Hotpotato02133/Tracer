@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import './index.css';
-import { ClerkConvexProvider, SandboxConvexProvider } from './lib/ConvexAuthProvider';
+import { ClerkConvexProvider } from './lib/ConvexAuthProvider';
 import { hasClerkConfig, webEnv } from './lib/env';
 
 const appTree = (
@@ -20,7 +20,7 @@ createRoot(document.getElementById('root')!).render(
         <ClerkConvexProvider>{appTree}</ClerkConvexProvider>
       </ClerkProvider>
     ) : (
-      <SandboxConvexProvider>{appTree}</SandboxConvexProvider>
+      appTree
     )}
   </StrictMode>,
 );

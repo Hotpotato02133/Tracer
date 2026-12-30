@@ -30,7 +30,7 @@ function makeSolidPng(width: number, height: number, r: number, g: number, b: nu
 describe('Worker Config', () => {
   const validEnv = {
     CONVEX_URL: 'https://example-app.convex.cloud',
-    WORKER_SHARED_SECRET: 'worker-secret-hex',
+    WORKER_SHARED_SECRET: '0123456789abcdef0123456789abcdef',
     GEMINI_API_KEY: 'gemini-key',
     SECRETS_ENCRYPTION_KEY_HEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   };

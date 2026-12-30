@@ -3,6 +3,8 @@ import { v } from 'convex/values';
 
 export default defineSchema({
   organizations: defineTable({
+    /** Clerk's 'org_...' ID. Unset only for the seeded demo organization. */
+    clerk_org_id: v.optional(v.string()),
     name: v.string(),
     slug: v.string(),
     plan_tier: v.union(
@@ -15,27 +17,17 @@ export default defineSchema({
     monthly_run_quota: v.number(),
     retention_days: v.number(),
     created_at: v.string(),
-  }).index('by_slug', ['slug']),
-
-  org_members: defineTable({
-    org_id: v.id('organizations'),
-    user_id: v.string(),
-    role: v.union(
-      v.literal('owner'),
-      v.literal('admin'),
-      v.literal('member'),
-      v.literal('viewer'),
-    ),
-    created_at: v.string(),
   })
-    .index('by_user_id', ['user_id'])
-    .index('by_org_and_user', ['org_id', 'user_id']),
+    .index('by_slug', ['slug'])
+    .index('by_clerk_org_id', ['clerk_org_id']),
 
   projects: defineTable({
     org_id: v.id('organizations'),
     name: v.string(),
     base_url: v.string(),
     repo_full_name: v.optional(v.string()),
+    /** Receives a run.completed POST after every run. */
+    webhook_url: v.optional(v.string()),
     viewport_width: v.number(),
     viewport_height: v.number(),
     created_at: v.string(),
@@ -55,7 +47,6 @@ export default defineSchema({
     created_at: v.string(),
     updated_at: v.string(),
   })
-    .index('by_org_id', ['org_id'])
     .index('by_org_and_key', ['org_id', 'key_name']),
 
   test_suites: defineTable({
@@ -72,6 +63,8 @@ export default defineSchema({
     .index('by_public_demo', ['is_public_demo']),
 
   test_runs: defineTable({
+    /** Copied from the suite's project, so quota and concurrency checks can use an index. */
+    org_id: v.id('organizations'),
     suite_id: v.id('test_suites'),
     status: v.union(
       v.literal('queued'),
@@ -92,18 +85,24 @@ export default defineSchema({
     pr_number: v.optional(v.number()),
     worker_id: v.optional(v.string()),
     lease_expires_at: v.optional(v.number()),
+    attempts: v.optional(v.number()),
     overall_eval_score: v.optional(v.number()),
     ai_summary: v.optional(v.string()),
     duration_ms: v.optional(v.number()),
     trace_storage_id: v.optional(v.id('_storage')),
-    trace_archive_url: v.optional(v.string()),
+    /** When to delete the run's files; unset once they are gone. */
+    artifacts_expire_at_ms: v.optional(v.number()),
     started_at: v.optional(v.string()),
     completed_at: v.optional(v.string()),
     created_at: v.string(),
     created_at_ms: v.number(),
   })
     .index('by_status_created', ['status', 'created_at_ms'])
-    .index('by_suite_id', ['suite_id', 'created_at_ms']),
+    .index('by_suite_id', ['suite_id', 'created_at_ms'])
+    .index('by_suite_status', ['suite_id', 'status', 'created_at_ms'])
+    .index('by_org_created', ['org_id', 'created_at_ms'])
+    .index('by_org_status', ['org_id', 'status'])
+    .index('by_artifacts_expiry', ['artifacts_expire_at_ms']),
 
   run_steps: defineTable({
     run_id: v.id('test_runs'),
@@ -125,8 +124,7 @@ export default defineSchema({
     ),
     eval_reasoning: v.optional(v.string()),
     screenshot_storage_id: v.optional(v.id('_storage')),
-    screenshot_url: v.optional(v.string()),
-    baseline_screenshot_url: v.optional(v.string()),
+    baseline_storage_id: v.optional(v.id('_storage')),
     pixel_diff_ratio: v.optional(v.number()),
     console_errors: v.array(v.any()),
     network_failures: v.array(v.any()),
@@ -143,7 +141,8 @@ export default defineSchema({
     payload: v.any(),
     attempt_count: v.number(),
     max_attempts: v.number(),
-    next_attempt_at_ms: v.number(),
+    /** Unset once the delivery succeeded or was dead-lettered. */
+    next_attempt_at_ms: v.optional(v.number()),
     delivered_at: v.optional(v.string()),
     dead_lettered_at: v.optional(v.string()),
     last_error: v.optional(v.string()),

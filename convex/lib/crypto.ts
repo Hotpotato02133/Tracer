@@ -18,7 +18,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function hexToBytes(hex: string): Uint8Array {
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   const trimmed = hex.trim();
   if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) {
     throw new Error('SECRETS_ENCRYPTION_KEY_HEX must be a 64-character hex string');

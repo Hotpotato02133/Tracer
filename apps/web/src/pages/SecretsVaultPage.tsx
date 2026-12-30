@@ -1,14 +1,12 @@
-import { makeFunctionReference } from 'convex/server';
 import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useSecretMetadata } from '../hooks/useTracerData';
 import { useConvexAuthState } from '../lib/ConvexAuthProvider';
-
-const upsertSecretRef = makeFunctionReference<'action'>('secrets:upsert');
+import { convexApi, userMessage } from '../lib/convexApi';
 
 export function SecretsVaultPage() {
   const { client, isAuthed, orgRole } = useConvexAuthState();
-  const { data: secrets = [], isError, refetch } = useSecretMetadata();
+  const { data: secrets, error } = useSecretMetadata();
   const [keyName, setKeyName] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -31,22 +29,20 @@ export function SecretsVaultPage() {
 
     if (!client || !isAuthed) {
       setStatusMessage(
-        `Sandbox preview: "${normalizedKey}" cleared from form. Sign in with Clerk + Convex to encrypt via secrets:upsert.`,
+        `Sandbox preview: "${normalizedKey}" cleared from form. Sign in to encrypt and store secrets.`,
       );
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const result = (await client.action(upsertSecretRef, {
+      const { key_version } = await client.action(convexApi.upsertSecret, {
         key_name: normalizedKey,
         value: valueToSend,
-      })) as { key_version?: number } | null;
-      const version = result?.key_version ?? 1;
-      setStatusMessage(`Encrypted and stored "${normalizedKey}" (v${version}).`);
-      await refetch();
+      });
+      setStatusMessage(`Encrypted and stored "${normalizedKey}" (v${key_version}).`);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unexpected error storing secret');
+      setErrorMessage(`Could not store the secret. ${userMessage(err)}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -54,15 +50,15 @@ export function SecretsVaultPage() {
 
   return (
     <div className="space-y-6">
-      {isError && (
-        <p className="text-sm text-rose-400">Could not load your secrets. Try again in a moment.</p>
+      {error && (
+        <p className="text-sm text-rose-400">Could not load your secrets. {error}</p>
       )}
 
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Encrypted Secrets Vault</h1>
         <p className="text-sm text-slate-400 mt-1">
           AES-256-GCM envelope-encrypted credentials. Ciphertext is decrypted only in worker memory
-          and automatically redacted from logs and traces.
+          and redacted from logs. Runs that use a secret record no trace.
         </p>
       </div>
 

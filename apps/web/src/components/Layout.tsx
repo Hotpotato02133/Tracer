@@ -2,6 +2,7 @@ import { OrganizationSwitcher, SignInButton, SignedIn, SignedOut, UserButton } f
 import { FolderKanban, KeyRound, Play, ScrollText, ShieldAlert, Terminal } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
+import { useConvexAuthState } from '../lib/ConvexAuthProvider';
 import { hasClerkConfig, hasConvexConfig } from '../lib/env';
 
 const NAV_ITEMS = [
@@ -12,6 +13,8 @@ const NAV_ITEMS = [
 ] as const;
 
 export function Layout({ children }: { children: ReactNode }) {
+  const { workspaceNotice } = useConvexAuthState();
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex">
       <aside className="w-64 border-r border-slate-800 bg-slate-900/40 flex flex-col">
@@ -98,7 +101,17 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">
+          {workspaceNotice && (
+            <p
+              role="status"
+              className="mb-6 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200"
+            >
+              {workspaceNotice}
+            </p>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );

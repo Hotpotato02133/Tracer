@@ -19,7 +19,6 @@ export const convexFns = {
     claimNextQueuedRun: makeFunctionReference<'mutation'>('runs:claimNextQueuedRun'),
     renewLease: makeFunctionReference<'mutation'>('runs:renewLease'),
     finalize: makeFunctionReference<'mutation'>('runs:finalize'),
-    reapStalledRunsForWorker: makeFunctionReference<'mutation'>('runs:reapStalledRunsForWorker'),
     getContextForWorker: makeFunctionReference<'query'>('runs:getContextForWorker'),
     recordStep: makeFunctionReference<'mutation'>('runs:recordStep'),
   },
@@ -27,7 +26,6 @@ export const convexFns = {
     generateUploadUrlForWorker: makeFunctionReference<'mutation'>(
       'storage:generateUploadUrlForWorker',
     ),
-    getUrlForWorker: makeFunctionReference<'query'>('storage:getUrlForWorker'),
   },
   webhooks: {
     listPendingForWorker: makeFunctionReference<'query'>('webhooks:listPendingForWorker'),

@@ -1,7 +1,7 @@
 import { useAuditLogs } from '../hooks/useTracerData';
 
 export function AuditLogPage() {
-  const { data: logs = [], isError } = useAuditLogs();
+  const { data: logs, error } = useAuditLogs();
 
   return (
     <div className="space-y-6">
@@ -12,8 +12,8 @@ export function AuditLogPage() {
         </p>
       </div>
 
-      {isError && (
-        <p className="text-sm text-rose-400">Could not load the audit log. Try again in a moment.</p>
+      {error && (
+        <p className="text-sm text-rose-400">Could not load the audit log. {error}</p>
       )}
 
       <div className="rounded-lg border border-slate-800 overflow-hidden">

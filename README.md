@@ -71,15 +71,25 @@ Open `http://localhost:5173` to inspect the pre-seeded Recruiter Sandbox, Time-T
 
 ### 3. Connect Free-Tier Services (Optional Full Stack)
 Copy `.env.example` to `.env` and fill in your free-tier keys:
-1. **Convex Free Tier:** Run `npx convex dev` to provision a deployment and generate `convex/_generated/`. Then set env vars in Convex:
+1. **Convex Free Tier:** Run `npx convex dev` to provision a deployment. The first push stops until `CLERK_JWT_ISSUER_DOMAIN` is set, so set these, then run it again:
    ```bash
    npx convex env set CLERK_JWT_ISSUER_DOMAIN https://your-clerk-instance.clerk.accounts.dev
    npx convex env set WORKER_SHARED_SECRET <64-hex-char-secret>
    npx convex env set SECRETS_ENCRYPTION_KEY_HEX <64-hex-char-key>
    npx convex env set GITHUB_WEBHOOK_SECRET <whsec>
+   npx convex env set GITLAB_WEBHOOK_SECRET <token>
    npx convex run seed:seedDemo
    ```
-2. **Clerk Free Tier:** Create an app, enable Organizations, and add a `convex` JWT template.
+2. **Clerk Free Tier:** Create an app, enable Organizations, and add a JWT template named `convex` with these claims:
+   ```json
+   {
+     "aud": "convex",
+     "org_id": "{{org.id}}",
+     "org_role": "{{org.role}}",
+     "org_slug": "{{org.slug}}"
+   }
+   ```
+   Tracer creates its own record of an organization the first time one of its members signs in. Clerk's `admin` and `member` roles work as they are; add a custom `viewer` role for read-only access.
 3. **Google AI Studio (Gemini Free Tier):** Generate a free API key for `gemini-2.5-flash`.
 4. **Worker:** Start locally with `pnpm --filter @tracer/worker dev` or Docker:
    ```bash
@@ -87,11 +97,15 @@ Copy `.env.example` to `.env` and fill in your free-tier keys:
    docker run --env-file .env -p 9090:9090 tracer-worker
    ```
 
+### 4. Add Projects
+There is no screen for this yet. Add rows to `projects` and `test_suites` in the Convex dashboard. Set `repo_full_name` to run suites on pull requests, and `webhook_url` to receive a `run.completed` POST after each run.
+
 ## Security & \$0 Invariants
 - **Strict \$0/month:** No paid Redis/SQS, no paid cloud browsers, no paid APM SaaS, no paid AI tiers.
 - **Free-Tier Defaults:** `plan_tier = 'free'`, `max_concurrent_runs = 1`, `monthly_run_quota = 100`, `retention_days = 7`.
-- **Multi-Tenant Isolation:** Server-side `requireOrgMember` guards on every browser query/action, with `is_public_demo` read-only access for the recruiter sandbox.
+- **Multi-Tenant Isolation:** Server-side `getActiveOrg` guards on every organization query/action, using the signed Clerk token, with `is_public_demo` read-only access for the recruiter sandbox.
+- **Convex call budget:** The free plan includes 1M function calls a month. One idle worker polling every 5s uses about 600k, so lower `WORKER_POLL_INTERVAL_MS` with care.
 - **Worker Auth:** Worker-facing Convex functions validate `WORKER_SHARED_SECRET` with constant-time comparison.
-- **SSRF Protection:** IPv4/IPv6 CIDR and DNS-rebinding checks on target URLs, browser requests, and outbound webhooks (`redirect: 'manual'`).
+- **SSRF Protection:** The worker's browser runs behind a local proxy that only connects to public addresses, which covers redirects, WebSockets, and DNS rebinding. Target URLs and outbound webhooks are checked too.
 - **Secrets Safety:** Plaintext credentials are never sent to Gemini prompts or stored unencrypted; all secret values are redacted from logs, errors, and AI reasoning.
 - **Webhook Integrity:** Timing-safe HMAC-SHA256 verification for GitHub and token verification for GitLab at `POST /webhooks/pr`.

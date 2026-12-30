@@ -3,17 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import type { GoogleGenAI } from '@google/genai';
 import {
-  validateExternalUrl,
   validateExternalUrlWithDns,
   type PlannedAction,
   type StepStatus,
-  type TestRun,
 } from '@tracer/shared';
 import type { Logger } from 'pino';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Locator, type Page } from 'playwright';
 import { evaluateStep, planTestSteps, selfHealLocator } from './ai.js';
 import type { WorkerConfig } from './config.js';
 import { convexFns, type WorkerConvexClient } from './convexClient.js';
+import { startEgressProxy } from './egressProxy.js';
 import {
   compressToWebp,
   computePixelDiffRatio,
@@ -21,8 +20,14 @@ import {
   fetchBaselineAsPng,
   uploadArtifact,
 } from './media.js';
-import { fetchRunContext, finalizeRun, renewRunLease } from './queue.js';
+import { fetchRunContext, finalizeRun, renewRunLease, type ClaimedRun } from './queue.js';
 import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from './secrets.js';
+
+const HEALABLE_ACTIONS: ReadonlySet<PlannedAction['action_type']> = new Set([
+  'click',
+  'fill',
+  'wait_for',
+]);
 
 async function getPrunedA11ySnapshot(page: Page): Promise<string> {
   try {
@@ -71,7 +76,7 @@ async function performAction(
 }
 
 export async function executeTestRun(
-  run: TestRun,
+  run: ClaimedRun,
   deps: {
     convex: WorkerConvexClient;
     ai: GoogleGenAI;
@@ -81,8 +86,8 @@ export async function executeTestRun(
   },
 ): Promise<'passed' | 'failed' | 'error'> {
   const { convex, ai, config, workerId, logger } = deps;
-  const workerSecret = config.WORKER_SHARED_SECRET;
   const startedAtMs = Date.now();
+  const workerSecret = config.WORKER_SHARED_SECRET;
 
   const heartbeat = setInterval(() => {
     void renewRunLease(convex, workerSecret, run.id, workerId, config.WORKER_LEASE_SECONDS).catch(
@@ -92,13 +97,14 @@ export async function executeTestRun(
 
   const tracePath = path.join(os.tmpdir(), `tracer-trace-${run.id}.zip`);
   let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  let proxy: Awaited<ReturnType<typeof startEgressProxy>> | null = null;
   let secretValues: string[] = [];
 
   try {
-    const ctx = await fetchRunContext(convex, workerSecret, run);
+    const ctx = await fetchRunContext(convex, workerSecret, run.id);
     if (!ctx.quota.allowed) {
-      const msg = `Monthly free-tier run quota exceeded (${ctx.quota.usedThisMonth}/${ctx.quota.monthlyLimit}).`;
-      logger.warn({ runId: run.id, orgId: ctx.organization.id }, msg);
+      const msg = `Monthly free-tier run quota exceeded (${ctx.quota.used}/${ctx.quota.limit}).`;
+      logger.warn({ runId: run.id, orgId: ctx.project.org_id }, msg);
       await finalizeRun(convex, workerSecret, run.id, workerId, {
         status: 'cancelled',
         ai_summary: msg,
@@ -120,7 +126,21 @@ export async function executeTestRun(
       availableSecretKeys: Array.from(resolvedSecrets.byKey.keys()),
     });
 
-    browser = await chromium.launch({ headless: true });
+    for (const { secret_ref: ref } of plan.steps) {
+      if (ref && !resolvedSecrets.byKey.has(ref)) {
+        throw new Error(`Plan needs secret "${ref}", which is not in the vault`);
+      }
+    }
+    // Traces record typed values, DOM snapshots, and request bodies, none of which can be redacted
+    const recordTrace = !plan.steps.some((step) => step.secret_ref);
+
+    // All browser traffic goes through a proxy that refuses private and internal addresses
+    proxy = await startEgressProxy();
+    browser = await chromium.launch({
+      headless: true,
+      proxy: { server: proxy.url },
+      args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+    });
     const browserContext = await browser.newContext({
       viewport: {
         width: ctx.project.viewport_width,
@@ -128,21 +148,9 @@ export async function executeTestRun(
       },
     });
 
-    // Enforce SSRF protection on every browser network request
-    await browserContext.route('**/*', (route) => {
-      const reqUrl = route.request().url();
-      if (reqUrl.startsWith('data:') || reqUrl.startsWith('blob:')) {
-        return route.continue();
-      }
-      try {
-        validateExternalUrl(reqUrl);
-        return route.continue();
-      } catch {
-        return route.abort('blockedbyclient');
-      }
-    });
-
-    await browserContext.tracing.start({ screenshots: true, snapshots: true });
+    if (recordTrace) {
+      await browserContext.tracing.start({ screenshots: true, snapshots: true });
+    }
     const page = await browserContext.newPage();
 
     let consoleErrors: string[] = [];
@@ -157,19 +165,27 @@ export async function executeTestRun(
       networkFailures.push(sanitizeText(`${req.method()} ${req.url()}`, secretValues));
     });
 
+    const baselineByStep = new Map(ctx.baselines.map((b) => [b.step_index, b]));
+
     let allPassed = true;
     let totalConfidence = 0;
+    const secretFields: Locator[] = [];
+    const deadlineMs = Date.now() + ctx.suite.timeout_ms;
 
     for (let i = 0; i < plan.steps.length; i++) {
+      if (Date.now() > deadlineMs) {
+        throw new Error(
+          `Run exceeded its ${ctx.suite.timeout_ms / 1000}s timeout after ${i} of ${plan.steps.length} steps`,
+        );
+      }
+
       const action = plan.steps[i]!;
       const stepStart = Date.now();
       consoleErrors = [];
       networkFailures = [];
 
       const fillValue =
-        action.secret_ref && resolvedSecrets.byKey.has(action.secret_ref)
-          ? (resolvedSecrets.byKey.get(action.secret_ref) ?? '')
-          : (action.value ?? '');
+        (action.secret_ref ? resolvedSecrets.byKey.get(action.secret_ref) : action.value) ?? '';
 
       let resolvedSelector = action.locator_hint;
       let stepStatus: StepStatus = 'passed';
@@ -177,14 +193,17 @@ export async function executeTestRun(
       try {
         await performAction(page, action, resolvedSelector, fillValue, ctx.project.base_url);
       } catch {
-        const a11ySnapshot = await getPrunedA11ySnapshot(page);
-        const healed = await selfHealLocator(ai, {
-          targetDescription: action.target_description,
-          originalHint: action.locator_hint,
-          a11ySnapshot,
-        });
+        // Attempt self-healing via pruned accessibility snapshot. The snapshot includes the values
+        // of filled inputs, so redact it before it reaches Gemini.
+        const healed = HEALABLE_ACTIONS.has(action.action_type)
+          ? await selfHealLocator(ai, {
+              targetDescription: action.target_description,
+              originalHint: action.locator_hint,
+              a11ySnapshot: sanitizeText(await getPrunedA11ySnapshot(page), secretValues),
+            })
+          : null;
 
-        if (healed.found && healed.resolved_selector) {
+        if (healed?.found && healed.resolved_selector) {
           try {
             resolvedSelector = healed.resolved_selector;
             await performAction(page, action, resolvedSelector, fillValue, ctx.project.base_url);
@@ -199,18 +218,30 @@ export async function executeTestRun(
         }
       }
 
-      const screenshotPng = await page.screenshot({ type: 'png' });
-      const webpBuffer = await compressToWebp(screenshotPng);
-      const uploaded = await uploadArtifact(convex, workerSecret, webpBuffer, 'image/webp');
+      if (
+        action.action_type === 'fill' &&
+        action.secret_ref &&
+        resolvedSelector &&
+        stepStatus !== 'failed'
+      ) {
+        secretFields.push(page.locator(resolvedSelector).first());
+      }
 
-      const baselineScreenshotUrl = ctx.baselineByStep[i] ?? null;
+      // Screenshots are stored and sent to Gemini, so cover fields that hold secrets
+      const screenshotPng = await page.screenshot({ type: 'png', mask: secretFields });
+      const webpBuffer = await compressToWebp(screenshotPng);
+      const screenshotId = await uploadArtifact(convex, workerSecret, webpBuffer, 'image/webp');
+      if (!screenshotId) {
+        logger.warn({ runId: run.id, step: i }, 'Screenshot upload failed');
+      }
+
+      const baseline = baselineByStep.get(i);
       let pixelDiffRatio: number | null = null;
-      if (baselineScreenshotUrl) {
-        const baselinePng = await fetchBaselineAsPng(baselineScreenshotUrl);
+      if (baseline) {
+        const baselinePng = await fetchBaselineAsPng(baseline.url);
         if (baselinePng) {
           try {
-            const currentStoredPng = await decodeToPng(webpBuffer);
-            pixelDiffRatio = computePixelDiffRatio(currentStoredPng, baselinePng);
+            pixelDiffRatio = computePixelDiffRatio(await decodeToPng(webpBuffer), baselinePng);
           } catch {
             pixelDiffRatio = null;
           }
@@ -234,6 +265,7 @@ export async function executeTestRun(
 
       await convex.mutation(convexFns.runs.recordStep, {
         worker_secret: workerSecret,
+        worker_id: workerId,
         run_id: run.id,
         step_index: i,
         action_type: action.action_type,
@@ -243,9 +275,8 @@ export async function executeTestRun(
           : {}),
         status: stepStatus,
         eval_reasoning: sanitizeText(evaluation.eval_reasoning, secretValues),
-        ...(uploaded?.storageId ? { screenshot_storage_id: uploaded.storageId } : {}),
-        ...(uploaded?.url ? { screenshot_url: uploaded.url } : {}),
-        ...(baselineScreenshotUrl ? { baseline_screenshot_url: baselineScreenshotUrl } : {}),
+        ...(screenshotId ? { screenshot_storage_id: screenshotId } : {}),
+        ...(baseline ? { baseline_storage_id: baseline.storage_id } : {}),
         ...(pixelDiffRatio !== null ? { pixel_diff_ratio: pixelDiffRatio } : {}),
         console_errors: sanitizePayload(consoleErrors, secretValues),
         network_failures: sanitizePayload(networkFailures, secretValues),
@@ -253,9 +284,16 @@ export async function executeTestRun(
       });
     }
 
-    await browserContext.tracing.stop({ path: tracePath });
-    const traceBuffer = await fs.readFile(tracePath);
-    const traceUpload = await uploadArtifact(convex, workerSecret, traceBuffer, 'application/zip');
+    let traceId: string | null = null;
+    if (recordTrace) {
+      await browserContext.tracing.stop({ path: tracePath });
+      traceId = await uploadArtifact(
+        convex,
+        workerSecret,
+        await fs.readFile(tracePath),
+        'application/zip',
+      );
+    }
 
     const finalStatus = allPassed ? 'passed' : 'failed';
     const avgScore =
@@ -264,13 +302,9 @@ export async function executeTestRun(
     await finalizeRun(convex, workerSecret, run.id, workerId, {
       status: finalStatus,
       overall_eval_score: avgScore,
-      ai_summary: sanitizeText(
-        `Executed ${plan.steps.length} steps with status=${finalStatus} (avg confidence ${avgScore}%).`,
-        secretValues,
-      ),
+      ai_summary: `Executed ${plan.steps.length} steps with status=${finalStatus} (avg confidence ${avgScore}%).`,
       duration_ms: Date.now() - startedAtMs,
-      ...(traceUpload?.storageId ? { trace_storage_id: traceUpload.storageId } : {}),
-      ...(traceUpload?.url ? { trace_archive_url: traceUpload.url } : {}),
+      ...(traceId ? { trace_storage_id: traceId } : {}),
     });
 
     return finalStatus;
@@ -285,9 +319,7 @@ export async function executeTestRun(
       status: 'error',
       ai_summary: safeMsg,
       duration_ms: Date.now() - startedAtMs,
-    }).catch((finalizeErr: unknown) =>
-      logger.error({ runId: run.id, err: finalizeErr }, 'Failed to finalize errored run'),
-    );
+    });
 
     return 'error';
   } finally {
@@ -295,6 +327,7 @@ export async function executeTestRun(
     if (browser) {
       await browser.close().catch(() => undefined);
     }
+    await proxy?.close();
     await fs.unlink(tracePath).catch(() => undefined);
   }
 }

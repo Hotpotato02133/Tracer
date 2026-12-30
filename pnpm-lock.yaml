@@ -11,9 +11,15 @@ importers:
       '@eslint/js':
         specifier: ^9.17.0
         version: 9.39.5
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.8
       convex:
-        specifier: ^1.19.0
+        specifier: ^1.52.0
         version: 1.52.0(@clerk/clerk-react@5.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+      convex-test:
+        specifier: ^0.0.76
+        version: 0.0.76(convex@1.52.0(@clerk/clerk-react@5.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
       eslint:
         specifier: ^9.17.0
         version: 9.39.5(jiti@1.21.7)
@@ -39,7 +45,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/shared
       convex:
-        specifier: ^1.19.0
+        specifier: ^1.52.0
         version: 1.52.0(@clerk/clerk-react@5.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
       lucide-react:
         specifier: ^0.468.0
@@ -91,7 +97,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/shared
       convex:
-        specifier: ^1.19.0
+        specifier: ^1.52.0
         version: 1.52.0(@clerk/clerk-react@5.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
       pino:
         specifier: ^9.6.0
@@ -1649,6 +1655,11 @@ packages:
 
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
+
+  convex-test@0.0.76:
+    resolution: {integrity: sha512-I0btEK1YAdqUMm056EEJOQk5IMmQvWlOg5jvPH7Q/yuw0M0RNQSmS+14s8VpAy5Lt3Ww9xUwt9JZtS7b6oAvPQ==}
+    peerDependencies:
+      convex: ^1.46.0
 
   convex@1.52.0:
     resolution: {integrity: sha512-2EXZvzLKsXIXqe9nA+1P51aDBw4E1pKIaR6MxrkwVQyqcXpei/6xY804Js60smYjX+bregNbL3LN64OQWyHuHw==}
@@ -3834,6 +3845,10 @@ snapshots:
   consola@3.4.2: {}
 
   convert-source-map@2.0.0: {}
+
+  convex-test@0.0.76(convex@1.52.0(@clerk/clerk-react@5.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)):
+    dependencies:
+      convex: 1.52.0(@clerk/clerk-react@5.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
 
   convex@1.52.0(@clerk/clerk-react@5.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
     dependencies:

@@ -1,26 +1,27 @@
-import { mutation, query } from './_generated/server';
 import { v } from 'convex/values';
+import { mutation, query } from './_generated/server';
 import { verifyWorkerAuth } from './lib/auth';
 
 export const listPendingForWorker = query({
   args: { worker_secret: v.string() },
   handler: async (ctx, args) => {
     verifyWorkerAuth(args.worker_secret);
-    const now = Date.now();
-    const candidates = await ctx.db
+    // Settled deliveries have no next_attempt_at_ms; gte(0) skips them so they cannot pile up
+    // at the front of the queue
+    const due = await ctx.db
       .query('webhook_deliveries')
-      .withIndex('by_next_attempt', (q) => q.lte('next_attempt_at_ms', now))
-      .order('asc')
-      .take(40);
-
-    return candidates
-      .filter(
-        (d) =>
-          d.delivered_at === undefined &&
-          d.dead_lettered_at === undefined &&
-          d.attempt_count < d.max_attempts,
+      .withIndex('by_next_attempt', (q) =>
+        q.gte('next_attempt_at_ms', 0).lte('next_attempt_at_ms', Date.now()),
       )
-      .slice(0, 20);
+      .take(20);
+    return due.map((d) => ({
+      id: d._id,
+      target_url: d.target_url,
+      event_type: d.event_type,
+      payload: d.payload,
+      attempt_count: d.attempt_count,
+      max_attempts: d.max_attempts,
+    }));
   },
 });
 
@@ -34,10 +35,10 @@ export const markDeliveredForWorker = mutation({
     verifyWorkerAuth(args.worker_secret);
     await ctx.db.patch(args.delivery_id, {
       attempt_count: args.attempt_count,
+      next_attempt_at_ms: undefined,
       delivered_at: new Date().toISOString(),
       last_error: undefined,
     });
-    return { ok: true };
   },
 });
 
@@ -54,10 +55,10 @@ export const markFailedForWorker = mutation({
     verifyWorkerAuth(args.worker_secret);
     await ctx.db.patch(args.delivery_id, {
       attempt_count: args.attempt_count,
-      next_attempt_at_ms: args.next_attempt_at_ms,
       last_error: args.last_error.slice(0, 500),
-      ...(args.dead_letter ? { dead_lettered_at: new Date().toISOString() } : {}),
+      ...(args.dead_letter
+        ? { next_attempt_at_ms: undefined, dead_lettered_at: new Date().toISOString() }
+        : { next_attempt_at_ms: args.next_attempt_at_ms }),
     });
-    return { ok: true };
   },
 });

@@ -3,13 +3,24 @@ import { httpAction } from './_generated/server';
 import { internal } from './_generated/api';
 import { timingSafeEqualStr, verifyGithubHmac } from './lib/crypto';
 
-const ALLOWED_ACTIONS = new Set(['opened', 'synchronize', 'reopened', 'update']);
+const TRIGGER_ACTIONS = {
+  github: new Set(['opened', 'synchronize', 'reopened']),
+  gitlab: new Set(['open', 'reopen', 'update']),
+};
+
+function json(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
 interface ParsedWebhook {
   repoFullName: string;
   gitSha: string;
   prNumber: number | undefined;
   action: string;
+  hasNewCommits: boolean;
 }
 
 function parseWebhook(
@@ -27,12 +38,13 @@ function parseWebhook(
       gitSha: pr.head.sha,
       prNumber: typeof pr.number === 'number' ? pr.number : undefined,
       action: typeof payload.action === 'string' ? payload.action : '',
+      hasNewCommits: true,
     };
   }
 
   const project = payload.project as { path_with_namespace?: unknown } | undefined;
   const attrs = payload.object_attributes as
-    | { action?: unknown; iid?: unknown; last_commit?: { id?: unknown } }
+    | { action?: unknown; iid?: unknown; oldrev?: unknown; last_commit?: { id?: unknown } }
     | undefined;
   if (
     !project ||
@@ -47,6 +59,8 @@ function parseWebhook(
     gitSha: attrs.last_commit.id,
     prNumber: typeof attrs.iid === 'number' ? attrs.iid : undefined,
     action: typeof attrs.action === 'string' ? attrs.action : '',
+    // GitLab also sends 'update' for label/title edits; only pushes carry oldrev
+    hasNewCommits: attrs.action !== 'update' || typeof attrs.oldrev === 'string',
   };
 }
 
@@ -61,10 +75,7 @@ http.route({
     const isGitlab = req.headers.has('x-gitlab-token') || req.headers.has('x-gitlab-event');
 
     if (!isGithub && !isGitlab) {
-      return new Response(JSON.stringify({ error: 'Unsupported webhook provider' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return json(400, { error: 'Unsupported webhook provider' });
     }
 
     const githubSecret = process.env.GITHUB_WEBHOOK_SECRET ?? '';
@@ -78,39 +89,31 @@ http.route({
           timingSafeEqualStr(req.headers.get('x-gitlab-token') ?? '', gitlabSecret);
 
     if (!verified) {
-      return new Response(JSON.stringify({ error: 'Invalid webhook signature' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return json(401, { error: 'Invalid webhook signature' });
     }
 
     let payload: Record<string, unknown>;
     try {
       payload = JSON.parse(rawBody) as Record<string, unknown>;
     } catch {
-      return new Response(JSON.stringify({ error: 'Invalid JSON payload' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return json(400, { error: 'Invalid JSON payload' });
     }
 
     const parsed = parseWebhook(provider, payload);
-    if (!parsed || !ALLOWED_ACTIONS.has(parsed.action)) {
-      return new Response(JSON.stringify({ ignored: true }), {
-        status: 202,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (!parsed || !TRIGGER_ACTIONS[provider].has(parsed.action) || !parsed.hasNewCommits) {
+      return json(202, { ignored: true });
     }
 
-    const runIds = await ctx.runMutation(internal.runs.enqueueFromWebhook, {
+    const { runIds, quotaSkipped } = await ctx.runMutation(internal.runs.enqueueFromWebhook, {
       repo_full_name: parsed.repoFullName,
       git_sha: parsed.gitSha,
       pr_number: parsed.prNumber,
     });
 
-    return new Response(JSON.stringify({ enqueued: runIds.length, run_ids: runIds }), {
-      status: 202,
-      headers: { 'Content-Type': 'application/json' },
+    return json(202, {
+      enqueued: runIds.length,
+      run_ids: runIds,
+      quota_skipped: quotaSkipped,
     });
   }),
 });

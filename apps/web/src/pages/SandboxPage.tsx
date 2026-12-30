@@ -1,20 +1,9 @@
-import { Play, RefreshCw, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { StepTimeline } from '../components/StepTimeline';
 import { useDemoSandbox } from '../hooks/useTracerData';
 
 export function SandboxPage() {
-  const { data, isLoading, refetch, isFetching } = useDemoSandbox();
-  const [replayNotice, setReplayNotice] = useState<string | null>(null);
-
-  const handleDemoRerun = () => {
-    setReplayNotice(
-      data?.isLiveBackend
-        ? 'Demo run refresh requested from Convex.'
-        : 'Sandbox preview refreshed (connect Convex & Worker to enqueue live Playwright runs).',
-    );
-    void refetch();
-  };
+  const { data, isLoading } = useDemoSandbox();
 
   return (
     <div className="space-y-6">
@@ -25,56 +14,42 @@ export function SandboxPage() {
             <span>1-Click Recruiter Sandbox (is_public_demo)</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight">
-            {data?.suite.title ?? 'Loading Demo Suite...'}
+            {data.suite.title}
           </h1>
-          <p className="text-sm text-slate-400 mt-1">{data?.suite.natural_language_prompt}</p>
+          <p className="text-sm text-slate-400 mt-1">{data.suite.natural_language_prompt}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleDemoRerun}
-          disabled={isFetching}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition-colors shrink-0"
-        >
-          {isFetching ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-          <span>Inspect Latest Run</span>
-        </button>
+        <span className="text-xs text-slate-400 shrink-0">
+          {data.isLiveBackend ? 'Live: updates automatically' : 'Sample data'}
+        </span>
       </div>
 
-      {replayNotice && (
-        <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-          {replayNotice}
-        </div>
-      )}
-
-      {data && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
-            <div className="text-xs text-slate-400">Run Status</div>
-            <div className="text-lg font-semibold capitalize text-emerald-400 mt-1">
-              {data.run.status}
-            </div>
-          </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
-            <div className="text-xs text-slate-400">Eval Score</div>
-            <div className="text-lg font-semibold mt-1">
-              {data.run.overall_eval_score ?? '—'}%
-            </div>
-          </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
-            <div className="text-xs text-slate-400">Duration</div>
-            <div className="text-lg font-semibold mt-1">
-              {data.run.duration_ms ? `${(data.run.duration_ms / 1000).toFixed(2)}s` : '—'}
-            </div>
-          </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
-            <div className="text-xs text-slate-400">Trigger Source</div>
-            <div className="text-lg font-semibold capitalize mt-1">{data.run.trigger_source}</div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+          <div className="text-xs text-slate-400">Run Status</div>
+          <div className="text-lg font-semibold capitalize text-emerald-400 mt-1">
+            {data.run.status}
           </div>
         </div>
-      )}
+        <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+          <div className="text-xs text-slate-400">Eval Score</div>
+          <div className="text-lg font-semibold mt-1">
+            {data.run.overall_eval_score === null ? '—' : `${data.run.overall_eval_score}%`}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+          <div className="text-xs text-slate-400">Duration</div>
+          <div className="text-lg font-semibold mt-1">
+            {data.run.duration_ms ? `${(data.run.duration_ms / 1000).toFixed(2)}s` : '—'}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+          <div className="text-xs text-slate-400">Trigger Source</div>
+          <div className="text-lg font-semibold capitalize mt-1">{data.run.trigger_source}</div>
+        </div>
+      </div>
 
-      {data?.run.ai_summary && (
+      {data.run.ai_summary && (
         <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 text-sm text-slate-300">
           <span className="font-semibold text-slate-100">AI Summary: </span>
           {data.run.ai_summary}
@@ -86,7 +61,7 @@ export function SandboxPage() {
         {isLoading ? (
           <div className="text-sm text-slate-400">Loading run steps...</div>
         ) : (
-          <StepTimeline steps={data?.steps ?? []} />
+          <StepTimeline steps={data.steps} />
         )}
       </section>
     </div>

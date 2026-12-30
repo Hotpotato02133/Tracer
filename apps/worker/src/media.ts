@@ -45,12 +45,13 @@ export function computePixelDiffRatio(currentPng: Buffer, baselinePng: Buffer): 
   return Number((diffPixels / totalPixels).toFixed(5));
 }
 
+/** Uploads a file to Convex storage and returns its storage ID, or null if that failed. */
 export async function uploadArtifact(
   convex: WorkerConvexClient,
   workerSecret: string,
   body: Buffer,
   contentType: string,
-): Promise<{ storageId: string; url: string | null } | null> {
+): Promise<string | null> {
   try {
     const uploadUrl = (await convex.mutation(convexFns.storage.generateUploadUrlForWorker, {
       worker_secret: workerSecret,
@@ -62,22 +63,10 @@ export async function uploadArtifact(
       body,
       signal: AbortSignal.timeout(30_000),
     });
-
-    if (!uploadRes.ok) {
-      return null;
-    }
+    if (!uploadRes.ok) return null;
 
     const { storageId } = (await uploadRes.json()) as { storageId?: string };
-    if (!storageId) {
-      return null;
-    }
-
-    const url = (await convex.query(convexFns.storage.getUrlForWorker, {
-      worker_secret: workerSecret,
-      storage_id: storageId,
-    })) as string | null;
-
-    return { storageId, url };
+    return storageId ?? null;
   } catch {
     return null;
   }

@@ -1,12 +1,18 @@
 import { decryptSecret, redactSecrets, redactValue, type TestSecret } from '@tracer/shared';
 
+/** What decryption needs from a test_secrets row. */
+export type SecretRecord = Pick<
+  TestSecret,
+  'org_id' | 'project_id' | 'key_name' | 'ciphertext' | 'iv' | 'auth_tag'
+>;
+
 export interface ResolvedSecrets {
   byKey: Map<string, string>;
   values: string[];
 }
 
 export function resolveSecretsInMemory(
-  records: readonly TestSecret[],
+  records: readonly SecretRecord[],
   encryptionKeyHex: string,
 ): ResolvedSecrets {
   const byKey = new Map<string, string>();

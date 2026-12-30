@@ -7,7 +7,7 @@
 
 > **Source of Truth:** `convex/schema.ts` (Convex Free Tier — replaced Supabase Free Tier due to the 2-project account limit).  
 > **\$0 Free-Tier Defaults:** `plan_tier = 'free'`, `max_concurrent_runs = 1`, `monthly_run_quota = 100`, `retention_days = 7`.  
-> The SQL below is retained purely as the historical relational specification for the 9 tables mirrored in `convex/schema.ts`.
+> The SQL below is retained purely as the historical relational specification. `convex/schema.ts` differs from it: there is no `org_members` table (Clerk holds membership and roles), `organizations` has `clerk_org_id`, `projects` has `webhook_url`, and `test_runs` has `org_id`, `attempts`, and `artifacts_expire_at_ms`.
 
 ---
 

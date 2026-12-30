@@ -4,7 +4,7 @@ import { createGeminiClient } from './ai.js';
 import { loadWorkerConfig } from './config.js';
 import { createWorkerConvexClient } from './convexClient.js';
 import { startMetricsServer, type WorkerMetricsState } from './metrics.js';
-import { claimNextQueuedRun, reapStalledRuns } from './queue.js';
+import { claimNextQueuedRun } from './queue.js';
 import { executeTestRun } from './runner.js';
 import { dispatchPendingWebhooks } from './webhooks.js';
 
@@ -43,21 +43,10 @@ async function main(): Promise<void> {
     'Tracer worker started (Convex backend)',
   );
 
-  // Backup stalled-run reaper alongside Convex cron
-  const reapTimer = setInterval(() => {
-    if (state.shuttingDown) return;
-    void reapStalledRuns(convex, config.WORKER_SHARED_SECRET)
-      .then((reaped) => {
-        if (reaped > 0) {
-          logger.warn({ reaped }, 'Reaped stalled runs back to queued');
-        }
-      })
-      .catch((err: unknown) => logger.error({ err }, 'Reaping stalled runs failed'));
-  }, 30_000);
-
   // Periodically dispatch outbound webhook deliveries with exponential backoff
   let dispatchingWebhooks = false;
   const webhookTimer = setInterval(() => {
+    // A slow batch can outlast the interval; overlapping batches would deliver twice
     if (state.shuttingDown || dispatchingWebhooks) return;
     dispatchingWebhooks = true;
     void dispatchPendingWebhooks(convex, config.WORKER_SHARED_SECRET, logger)
@@ -70,13 +59,12 @@ async function main(): Promise<void> {
       .finally(() => {
         dispatchingWebhooks = false;
       });
-  }, 15_000);
+  }, 60_000);
 
   const shutdown = async (signal: string) => {
     if (state.shuttingDown) return;
     logger.info({ signal, activeRuns: state.activeRuns }, 'Graceful shutdown requested');
     state.shuttingDown = true;
-    clearInterval(reapTimer);
     clearInterval(webhookTimer);
 
     if (activePromises.size > 0) {
@@ -119,6 +107,10 @@ async function main(): Promise<void> {
             } else {
               state.failedRuns += 1;
             }
+          })
+          .catch((err: unknown) => {
+            state.failedRuns += 1;
+            logger.error({ runId: claimed.id, err }, 'Run ended without a saved result');
           })
           .finally(() => {
             state.activeRuns -= 1;

@@ -4,7 +4,7 @@
 
 ## Milestone 1: Core Platform & Multi-Tenant Foundation (\$0 Tier)
 - [x] `pnpm` monorepo (`@tracer/shared`, `apps/web`, `apps/worker`) with strict TypeScript, SSRF/DNS validator, and `convex/schema.ts` backend.
-- [x] Clerk Free Tier / JWT organization RBAC (`owner`, `admin`, `member`, `viewer`) wired into `ConvexAuthProvider` and `requireOrgMember` server guards.
+- [x] Clerk Free Tier / JWT organization RBAC (`owner`, `admin`, `member`, `viewer`) wired into `ConvexAuthProvider` and `getActiveOrg` server guards.
 - [x] AES-256-GCM `test_secrets` vault (`convex/secrets.ts` action + worker decryption + redaction in logs and telemetry).
 
 ## Milestone 2: Execution Plane (\$0 Worker Hosting)

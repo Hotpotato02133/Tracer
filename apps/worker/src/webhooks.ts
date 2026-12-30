@@ -11,8 +11,7 @@ export interface ParsedPrWebhook {
 }
 
 export interface PendingWebhookDelivery {
-  _id?: string;
-  id?: string;
+  id: string;
   target_url: string;
   event_type: string;
   payload: Record<string, unknown>;
@@ -125,16 +124,7 @@ export async function dispatchPendingWebhooks(
     worker_secret: workerSecret,
   })) as PendingWebhookDelivery[];
 
-  if (!Array.isArray(pending) || pending.length === 0) {
-    return { delivered, retried, deadLettered };
-  }
-
   for (const row of pending) {
-    const deliveryId = row.id ?? row._id ?? '';
-    if (!deliveryId || row.attempt_count >= row.max_attempts) {
-      continue;
-    }
-
     const nextAttemptCount = row.attempt_count + 1;
     try {
       await validateExternalUrlWithDns(row.target_url);
@@ -144,9 +134,10 @@ export async function dispatchPendingWebhooks(
         headers: {
           'Content-Type': 'application/json',
           'X-Tracer-Event': row.event_type,
-          'X-Tracer-Delivery-Id': deliveryId,
+          'X-Tracer-Delivery-Id': row.id,
         },
         body: JSON.stringify(row.payload),
+        // Redirects could point at internal hosts that skipped the SSRF check above
         redirect: 'manual',
         signal: AbortSignal.timeout(10_000),
       });
@@ -154,7 +145,7 @@ export async function dispatchPendingWebhooks(
       if (res.ok) {
         await convex.mutation(convexFns.webhooks.markDeliveredForWorker, {
           worker_secret: workerSecret,
-          delivery_id: deliveryId,
+          delivery_id: row.id,
           attempt_count: nextAttemptCount,
         });
         delivered += 1;
@@ -169,7 +160,7 @@ export async function dispatchPendingWebhooks(
 
       await convex.mutation(convexFns.webhooks.markFailedForWorker, {
         worker_secret: workerSecret,
-        delivery_id: deliveryId,
+        delivery_id: row.id,
         attempt_count: nextAttemptCount,
         next_attempt_at_ms: nextAttemptAtMs,
         last_error: errMsg.slice(0, 500),
@@ -178,7 +169,7 @@ export async function dispatchPendingWebhooks(
 
       if (isDeadLetter) {
         deadLettered += 1;
-        logger.error({ deliveryId, err: errMsg }, 'Webhook delivery dead-lettered');
+        logger.error({ deliveryId: row.id, err: errMsg }, 'Webhook delivery dead-lettered');
       } else {
         retried += 1;
       }

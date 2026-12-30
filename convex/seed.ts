@@ -49,6 +49,7 @@ export const seedDemo = internalMutation({
     });
 
     const runId = await ctx.db.insert('test_runs', {
+      org_id: orgId,
       suite_id: suiteId,
       status: 'passed',
       trigger_source: 'demo',

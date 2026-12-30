@@ -50,19 +50,19 @@
 
 ```bash
 # Control Plane (apps/web)
-VITE_SUPABASE_URL=[https://your-project.supabase.co](https://your-project.supabase.co)
-VITE_SUPABASE_ANON_KEY=your-anon-key
+VITE_CONVEX_URL=https://your-deployment.convex.cloud
 VITE_CLERK_PUBLISHABLE_KEY=pk_test_...
 
-# Webhook Ingress (Serverless / Edge)
-GITHUB_WEBHOOK_SECRET=whsec_...
-SUPABASE_URL=[https://your-project.supabase.co](https://your-project.supabase.co)
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-
 # Execution Plane (apps/worker)
+CONVEX_URL=https://your-deployment.convex.cloud
+WORKER_SHARED_SECRET=64-hex-char-shared-secret
 GEMINI_API_KEY=your-gemini-api-key
 SECRETS_ENCRYPTION_KEY_HEX=64-hex-char-256-bit-key
-WORKER_POLL_INTERVAL_MS=1500
+WORKER_POLL_INTERVAL_MS=5000
 WORKER_MAX_CONCURRENCY=2
 WORKER_LEASE_SECONDS=60
 METRICS_PORT=9090
+
+# Convex deployment (npx convex env set)
+# CLERK_JWT_ISSUER_DOMAIN, WORKER_SHARED_SECRET, SECRETS_ENCRYPTION_KEY_HEX,
+# GITHUB_WEBHOOK_SECRET, GITLAB_WEBHOOK_SECRET

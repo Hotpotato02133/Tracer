@@ -1,7 +1,18 @@
-import { mutation, query, internalMutation } from './_generated/server';
 import { ConvexError, v } from 'convex/values';
+import type { WithoutSystemFields } from 'convex/server';
+import type { Doc, Id } from './_generated/dataModel';
+import { internalMutation, mutation, query, type MutationCtx } from './_generated/server';
 import { verifyWorkerAuth } from './lib/auth';
-import { startOfCurrentMonthMs } from './organizations';
+import { deleteFile } from './lib/files';
+import { getQuota } from './lib/quota';
+import { toProject, toRun, toStep, toSuite } from './lib/views';
+import schema from './schema';
+
+const DAY_MS = 86_400_000;
+/** A run whose worker keeps dying is given up on, rather than retried forever. */
+const MAX_ATTEMPTS = 3;
+
+type FinalStatus = 'passed' | 'failed' | 'error' | 'cancelled';
 
 export const getPublicDemoSandbox = query({
   args: {},
@@ -10,27 +21,80 @@ export const getPublicDemoSandbox = query({
       .query('test_suites')
       .withIndex('by_public_demo', (q) => q.eq('is_public_demo', true))
       .first();
-
     if (!suite) return null;
 
-    const runs = await ctx.db
+    const run = await ctx.db
       .query('test_runs')
       .withIndex('by_suite_id', (q) => q.eq('suite_id', suite._id))
       .order('desc')
-      .take(1);
-
-    const run = runs[0] ?? null;
+      .first();
     const steps = run
       ? await ctx.db
           .query('run_steps')
           .withIndex('by_run_id', (q) => q.eq('run_id', run._id))
-          .order('asc')
           .collect()
       : [];
 
-    return { suite, run, steps };
+    return {
+      suite: toSuite(suite),
+      run: run ? toRun(run) : null,
+      steps: await Promise.all(steps.map((step) => toStep(ctx, step))),
+    };
   },
 });
+
+/** Loads a run, but only while the given worker still holds its lease. */
+async function getLeasedRun(
+  ctx: Pick<MutationCtx, 'db'>,
+  runId: Id<'test_runs'>,
+  workerId: string,
+): Promise<Doc<'test_runs'>> {
+  const run = await ctx.db.get(runId);
+  if (!run || run.status !== 'running' || run.worker_id !== workerId) {
+    throw new ConvexError(`Run ${runId} is no longer leased by worker ${workerId}`);
+  }
+  return run;
+}
+
+/** Saves a run's final state and queues the project's outbound webhook, if it has one. */
+async function completeRun(
+  ctx: MutationCtx,
+  run: Doc<'test_runs'>,
+  result: Partial<WithoutSystemFields<Doc<'test_runs'>>> & { status: FinalStatus },
+): Promise<void> {
+  const now = Date.now();
+  const completedAt = new Date(now).toISOString();
+  await ctx.db.patch(run._id, {
+    ...result,
+    lease_expires_at: undefined,
+    completed_at: completedAt,
+  });
+
+  const suite = await ctx.db.get(run.suite_id);
+  const project = suite && (await ctx.db.get(suite.project_id));
+  if (!project?.webhook_url) return;
+
+  await ctx.db.insert('webhook_deliveries', {
+    org_id: run.org_id,
+    run_id: run._id,
+    target_url: project.webhook_url,
+    event_type: 'run.completed',
+    payload: {
+      run_id: run._id,
+      suite_id: run.suite_id,
+      project_id: project._id,
+      status: result.status,
+      overall_eval_score: result.overall_eval_score ?? null,
+      git_sha: run.git_sha ?? null,
+      pr_number: run.pr_number ?? null,
+      completed_at: completedAt,
+    },
+    attempt_count: 0,
+    max_attempts: 5,
+    next_attempt_at_ms: now,
+    created_at: completedAt,
+  });
+}
 
 export const claimNextQueuedRun = mutation({
   args: {
@@ -41,51 +105,45 @@ export const claimNextQueuedRun = mutation({
   handler: async (ctx, args) => {
     verifyWorkerAuth(args.worker_secret);
 
-    const queuedRuns = await ctx.db
+    // Skip whole organizations that are at their limit, so they cannot block others' runs
+    const orgCanRun = new Map<Id<'organizations'>, boolean>();
+    const queued = ctx.db
       .query('test_runs')
-      .withIndex('by_status_created', (q) => q.eq('status', 'queued'))
-      .order('asc')
-      .take(25);
+      .withIndex('by_status_created', (q) => q.eq('status', 'queued'));
 
-    for (const run of queuedRuns) {
-      const suite = await ctx.db.get(run.suite_id);
-      if (!suite) continue;
-      const project = await ctx.db.get(suite.project_id);
-      if (!project) continue;
-      const org = await ctx.db.get(project.org_id);
-      if (!org) continue;
+    for await (const run of queued) {
+      let canRun = orgCanRun.get(run.org_id);
+      const org = canRun === false ? null : await ctx.db.get(run.org_id);
+      if (org && canRun === undefined) {
+        const running = await ctx.db
+          .query('test_runs')
+          .withIndex('by_org_status', (q) => q.eq('org_id', org._id).eq('status', 'running'))
+          .take(org.max_concurrent_runs);
+        canRun = running.length < org.max_concurrent_runs;
+      }
+      orgCanRun.set(run.org_id, canRun ?? false);
+      if (!org || !canRun) continue;
 
-      // Count currently running runs for this org
-      const runningRuns = await ctx.db
-        .query('test_runs')
-        .withIndex('by_status_created', (q) => q.eq('status', 'running'))
+      // Discard what a previous worker left behind before its lease expired
+      const staleSteps = await ctx.db
+        .query('run_steps')
+        .withIndex('by_run_id', (q) => q.eq('run_id', run._id))
         .collect();
-
-      let orgRunningCount = 0;
-      for (const r of runningRuns) {
-        const s = await ctx.db.get(r.suite_id);
-        if (!s) continue;
-        const p = await ctx.db.get(s.project_id);
-        if (p && p.org_id === org._id) {
-          orgRunningCount += 1;
-        }
+      for (const step of staleSteps) {
+        await deleteFile(ctx, step.screenshot_storage_id);
+        await ctx.db.delete(step._id);
       }
 
-      if (orgRunningCount >= org.max_concurrent_runs) {
-        continue;
-      }
-
-      const nowIso = new Date().toISOString();
-      const leaseExpiresAt = Date.now() + Math.max(15, args.lease_seconds) * 1000;
-
+      const now = Date.now();
       await ctx.db.patch(run._id, {
         status: 'running',
         worker_id: args.worker_id,
-        started_at: run.started_at ?? nowIso,
-        lease_expires_at: leaseExpiresAt,
+        attempts: (run.attempts ?? 0) + 1,
+        started_at: new Date(now).toISOString(),
+        lease_expires_at: now + args.lease_seconds * 1000,
+        artifacts_expire_at_ms: now + Math.max(1, org.retention_days) * DAY_MS,
       });
-
-      return await ctx.db.get(run._id);
+      return { id: run._id };
     }
 
     return null;
@@ -101,14 +159,8 @@ export const renewLease = mutation({
   },
   handler: async (ctx, args) => {
     verifyWorkerAuth(args.worker_secret);
-    const run = await ctx.db.get(args.run_id);
-    if (!run || run.status !== 'running' || run.worker_id !== args.worker_id) {
-      return { renewed: false };
-    }
-    await ctx.db.patch(run._id, {
-      lease_expires_at: Date.now() + Math.max(15, args.lease_seconds) * 1000,
-    });
-    return { renewed: true };
+    const run = await getLeasedRun(ctx, args.run_id, args.worker_id);
+    await ctx.db.patch(run._id, { lease_expires_at: Date.now() + args.lease_seconds * 1000 });
   },
 });
 
@@ -127,26 +179,10 @@ export const finalize = mutation({
     ai_summary: v.optional(v.string()),
     duration_ms: v.optional(v.number()),
     trace_storage_id: v.optional(v.id('_storage')),
-    trace_archive_url: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
-    verifyWorkerAuth(args.worker_secret);
-    const run = await ctx.db.get(args.run_id);
-    if (!run || run.status !== 'running' || run.worker_id !== args.worker_id) {
-      throw new ConvexError(`Run ${args.run_id} is no longer leased by worker ${args.worker_id}`);
-    }
-
-    await ctx.db.patch(run._id, {
-      status: args.status,
-      overall_eval_score: args.overall_eval_score,
-      ai_summary: args.ai_summary,
-      duration_ms: args.duration_ms,
-      trace_storage_id: args.trace_storage_id,
-      trace_archive_url: args.trace_archive_url,
-      lease_expires_at: undefined,
-      completed_at: new Date().toISOString(),
-    });
-    return { ok: true };
+  handler: async (ctx, { worker_secret, run_id, worker_id, ...result }) => {
+    verifyWorkerAuth(worker_secret);
+    await completeRun(ctx, await getLeasedRun(ctx, run_id, worker_id), result);
   },
 });
 
@@ -158,130 +194,93 @@ export const getContextForWorker = query({
   handler: async (ctx, args) => {
     verifyWorkerAuth(args.worker_secret);
     const run = await ctx.db.get(args.run_id);
-    if (!run) throw new ConvexError(`Run ${args.run_id} not found`);
-
-    const suite = await ctx.db.get(run.suite_id);
-    if (!suite) throw new ConvexError(`Suite ${run.suite_id} not found`);
-
-    const project = await ctx.db.get(suite.project_id);
-    if (!project) throw new ConvexError(`Project ${suite.project_id} not found`);
-
-    const organization = await ctx.db.get(project.org_id);
-    if (!organization) throw new ConvexError(`Organization ${project.org_id} not found`);
-
-    const orgSecrets = await ctx.db
-      .query('test_secrets')
-      .withIndex('by_org_id', (q) => q.eq('org_id', organization._id))
-      .collect();
-
-    const secrets = orgSecrets.filter(
-      (s) => s.project_id === undefined || s.project_id === project._id,
-    );
-
-    // Check monthly quota
-    const projects = await ctx.db
-      .query('projects')
-      .withIndex('by_org_id', (q) => q.eq('org_id', organization._id))
-      .collect();
-    const monthStart = startOfCurrentMonthMs();
-    let usedThisMonth = 0;
-    for (const p of projects) {
-      const suites = await ctx.db
-        .query('test_suites')
-        .withIndex('by_project_id', (q) => q.eq('project_id', p._id))
-        .collect();
-      for (const s of suites) {
-        const rs = await ctx.db
-          .query('test_runs')
-          .withIndex('by_suite_id', (q) =>
-            q.eq('suite_id', s._id).gte('created_at_ms', monthStart),
-          )
-          .collect();
-        usedThisMonth += rs.length;
-      }
+    const suite = run && (await ctx.db.get(run.suite_id));
+    const project = suite && (await ctx.db.get(suite.project_id));
+    const org = run && (await ctx.db.get(run.org_id));
+    if (!run || !suite || !project || !org) {
+      throw new ConvexError(`Run ${args.run_id} or its project no longer exists`);
     }
 
-    // Fetch latest passing run baseline screenshot URLs
-    const passedRuns = await ctx.db
+    const secrets = await ctx.db
+      .query('test_secrets')
+      .withIndex('by_org_and_key', (q) => q.eq('org_id', org._id))
+      .collect();
+
+    const quota = await getQuota(ctx, org, run);
+
+    const baselineRun = await ctx.db
       .query('test_runs')
-      .withIndex('by_suite_id', (q) => q.eq('suite_id', suite._id))
+      .withIndex('by_suite_status', (q) => q.eq('suite_id', suite._id).eq('status', 'passed'))
       .order('desc')
-      .take(10);
-    const baselineRun = passedRuns.find((r) => r.status === 'passed' && r._id !== run._id);
+      .first();
     const baselineSteps = baselineRun
       ? await ctx.db
           .query('run_steps')
           .withIndex('by_run_id', (q) => q.eq('run_id', baselineRun._id))
           .collect()
       : [];
-
-    const baselineByStep: Record<number, string> = {};
-    for (const s of baselineSteps) {
-      if (s.screenshot_url) {
-        baselineByStep[s.step_index] = s.screenshot_url;
+    const baselines = [];
+    for (const step of baselineSteps) {
+      if (!step.screenshot_storage_id) continue;
+      const url = await ctx.storage.getUrl(step.screenshot_storage_id);
+      if (url) {
+        baselines.push({ step_index: step.step_index, storage_id: step.screenshot_storage_id, url });
       }
     }
 
     return {
-      run,
-      suite,
-      project,
-      organization,
-      secrets,
+      suite: toSuite(suite),
+      project: toProject(project),
+      secrets: secrets
+        .filter((s) => s.project_id === undefined || s.project_id === project._id)
+        .map((s) => ({
+          org_id: s.org_id,
+          project_id: s.project_id ?? null,
+          key_name: s.key_name,
+          ciphertext: s.ciphertext,
+          iv: s.iv,
+          auth_tag: s.auth_tag,
+        })),
       quota: {
-        allowed: usedThisMonth <= organization.monthly_run_quota,
-        used_this_month: usedThisMonth,
-        monthly_limit: organization.monthly_run_quota,
+        allowed: quota.remaining > 0,
+        used: quota.used,
+        limit: org.monthly_run_quota,
       },
-      baselineByStep,
+      baselines,
     };
   },
 });
 
+const stepFields = schema.tables.run_steps.validator.fields;
+
 export const recordStep = mutation({
   args: {
     worker_secret: v.string(),
-    run_id: v.id('test_runs'),
-    step_index: v.number(),
-    action_type: v.union(
-      v.literal('goto'),
-      v.literal('click'),
-      v.literal('fill'),
-      v.literal('wait_for'),
-      v.literal('assert_visual'),
-    ),
-    target_description: v.string(),
-    resolved_selector: v.optional(v.string()),
-    status: v.union(
-      v.literal('passed'),
-      v.literal('failed'),
-      v.literal('healed'),
-      v.literal('skipped'),
-    ),
-    eval_reasoning: v.optional(v.string()),
-    screenshot_storage_id: v.optional(v.id('_storage')),
-    screenshot_url: v.optional(v.string()),
-    baseline_screenshot_url: v.optional(v.string()),
-    pixel_diff_ratio: v.optional(v.number()),
-    console_errors: v.array(v.any()),
-    network_failures: v.array(v.any()),
-    dom_diff_snippet: v.optional(v.string()),
-    duration_ms: v.optional(v.number()),
+    worker_id: v.string(),
+    run_id: stepFields.run_id,
+    step_index: stepFields.step_index,
+    action_type: stepFields.action_type,
+    target_description: stepFields.target_description,
+    resolved_selector: stepFields.resolved_selector,
+    status: stepFields.status,
+    eval_reasoning: stepFields.eval_reasoning,
+    screenshot_storage_id: stepFields.screenshot_storage_id,
+    baseline_storage_id: stepFields.baseline_storage_id,
+    pixel_diff_ratio: stepFields.pixel_diff_ratio,
+    console_errors: stepFields.console_errors,
+    network_failures: stepFields.network_failures,
+    duration_ms: stepFields.duration_ms,
   },
-  handler: async (ctx, args) => {
-    verifyWorkerAuth(args.worker_secret);
-    const { worker_secret: _secret, ...fields } = args;
-    return await ctx.db.insert('run_steps', {
-      ...fields,
-      created_at: new Date().toISOString(),
-    });
+  handler: async (ctx, { worker_secret, worker_id, ...step }) => {
+    verifyWorkerAuth(worker_secret);
+    await getLeasedRun(ctx, step.run_id, worker_id);
+    await ctx.db.insert('run_steps', { ...step, created_at: new Date().toISOString() });
   },
 });
 
-export const reapStalledRunsInternal = internalMutation({
+export const reapStalledRuns = internalMutation({
   args: {},
   handler: async (ctx) => {
-    const now = Date.now();
     const running = await ctx.db
       .query('test_runs')
       .withIndex('by_status_created', (q) => q.eq('status', 'running'))
@@ -289,39 +288,20 @@ export const reapStalledRunsInternal = internalMutation({
 
     let reaped = 0;
     for (const run of running) {
-      if (run.lease_expires_at !== undefined && run.lease_expires_at < now) {
+      if (run.lease_expires_at !== undefined && run.lease_expires_at >= Date.now()) continue;
+      if ((run.attempts ?? 0) >= MAX_ATTEMPTS) {
+        await completeRun(ctx, run, {
+          status: 'error',
+          ai_summary: `Gave up after ${MAX_ATTEMPTS} attempts: the worker stopped responding each time.`,
+        });
+      } else {
         await ctx.db.patch(run._id, {
           status: 'queued',
           worker_id: undefined,
           lease_expires_at: undefined,
         });
-        reaped += 1;
       }
-    }
-    return reaped;
-  },
-});
-
-export const reapStalledRunsForWorker = mutation({
-  args: { worker_secret: v.string() },
-  handler: async (ctx, args) => {
-    verifyWorkerAuth(args.worker_secret);
-    const now = Date.now();
-    const running = await ctx.db
-      .query('test_runs')
-      .withIndex('by_status_created', (q) => q.eq('status', 'running'))
-      .collect();
-
-    let reaped = 0;
-    for (const run of running) {
-      if (run.lease_expires_at !== undefined && run.lease_expires_at < now) {
-        await ctx.db.patch(run._id, {
-          status: 'queued',
-          worker_id: undefined,
-          lease_expires_at: undefined,
-        });
-        reaped += 1;
-      }
+      reaped += 1;
     }
     return reaped;
   },
@@ -339,57 +319,37 @@ export const enqueueFromWebhook = internalMutation({
       .withIndex('by_repo_full_name', (q) => q.eq('repo_full_name', args.repo_full_name))
       .collect();
 
-    const runIds: string[] = [];
-    const monthStart = startOfCurrentMonthMs();
+    const runIds: Id<'test_runs'>[] = [];
+    let quotaSkipped = 0;
 
     for (const project of projects) {
       const org = await ctx.db.get(project.org_id);
       if (!org) continue;
-
-      const orgProjects = await ctx.db
-        .query('projects')
-        .withIndex('by_org_id', (q) => q.eq('org_id', org._id))
-        .collect();
-      let used = 0;
-      for (const p of orgProjects) {
-        const suites = await ctx.db
-          .query('test_suites')
-          .withIndex('by_project_id', (q) => q.eq('project_id', p._id))
-          .collect();
-        for (const s of suites) {
-          const rs = await ctx.db
-            .query('test_runs')
-            .withIndex('by_suite_id', (q) =>
-              q.eq('suite_id', s._id).gte('created_at_ms', monthStart),
-            )
-            .collect();
-          used += rs.length;
-        }
-      }
-      if (used >= org.monthly_run_quota) continue;
-
       const suites = await ctx.db
         .query('test_suites')
         .withIndex('by_project_id', (q) => q.eq('project_id', project._id))
         .collect();
 
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
+      const { remaining } = await getQuota(ctx, org);
+      quotaSkipped += Math.max(0, suites.length - remaining);
 
-      for (const suite of suites) {
-        const runId = await ctx.db.insert('test_runs', {
-          suite_id: suite._id,
-          status: 'queued',
-          trigger_source: 'webhook',
-          git_sha: args.git_sha,
-          pr_number: args.pr_number,
-          created_at: nowIso,
-          created_at_ms: nowMs,
-        });
-        runIds.push(runId);
+      const now = Date.now();
+      for (const suite of suites.slice(0, remaining)) {
+        runIds.push(
+          await ctx.db.insert('test_runs', {
+            org_id: org._id,
+            suite_id: suite._id,
+            status: 'queued',
+            trigger_source: 'webhook',
+            git_sha: args.git_sha,
+            pr_number: args.pr_number,
+            created_at: new Date(now).toISOString(),
+            created_at_ms: now,
+          }),
+        );
       }
     }
 
-    return runIds;
+    return { runIds, quotaSkipped };
   },
 });
