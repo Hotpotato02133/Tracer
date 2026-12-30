@@ -2,7 +2,7 @@ import { OrganizationSwitcher, SignInButton, SignedIn, SignedOut, UserButton } f
 import { FolderKanban, KeyRound, Play, ScrollText, ShieldAlert, Terminal } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
-import { hasClerkConfig, hasSupabaseConfig } from '../lib/env';
+import { hasClerkConfig, hasConvexConfig } from '../lib/env';
 
 const NAV_ITEMS = [
   { to: '/sandbox', label: 'Recruiter Sandbox', icon: Play },
@@ -44,9 +44,9 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <div className="p-4 border-t border-slate-800 space-y-2 text-xs text-slate-400">
           <div className="flex items-center justify-between">
-            <span>Supabase</span>
-            <span className={hasSupabaseConfig ? 'text-emerald-400' : 'text-amber-400'}>
-              {hasSupabaseConfig ? 'Connected' : 'Demo Mode'}
+            <span>Convex</span>
+            <span className={hasConvexConfig ? 'text-emerald-400' : 'text-amber-400'}>
+              {hasConvexConfig ? 'Connected' : 'Demo Mode'}
             </span>
           </div>
           <div className="flex items-center justify-between">

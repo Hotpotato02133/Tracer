@@ -10,8 +10,8 @@ export function SandboxPage() {
   const handleDemoRerun = () => {
     setReplayNotice(
       data?.isLiveBackend
-        ? 'Demo run refresh requested from Supabase.'
-        : 'Sandbox preview refreshed (connect Supabase & Worker to enqueue live Playwright runs).',
+        ? 'Demo run refresh requested from Convex.'
+        : 'Sandbox preview refreshed (connect Convex & Worker to enqueue live Playwright runs).',
     );
     void refetch();
   };

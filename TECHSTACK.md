@@ -19,9 +19,9 @@
 
 ## 2. Control Plane (`/apps/web`)
 * **UI:** React `19.x`, Vite `6.x`, Tailwind CSS `3.4+`, `shadcn/ui`, `lucide-react`
-* **State & Data:** `@tanstack/react-query` `5.x`, `@supabase/supabase-js` `2.x`, `react-router-dom` `7.x`
-* **Auth & Orgs:** Clerk **Free Tier** (`@clerk/clerk-react`, up to 10k MAU, \$0/mo) with organization claims synced to Supabase JWT (`org_id`, `org_role`), plus zero-login Sandbox Mode fallback
-* **Hosting:** Vercel Hobby / Netlify Free / Cloudflare Pages Free (\$0/mo SPA + free serverless/edge webhook receiver)
+* **State & Data:** `convex/react` + `convex/react-clerk` (real-time reactive queries, zero React Query boilerplate)
+* **Auth & Orgs:** Clerk **Free Tier** (`@clerk/clerk-react`, up to 10k MAU, \$0/mo) with organization claims (`org_id`, `org_role`) synced via Clerk's `convex` JWT template, plus zero-login Sandbox Mode fallback
+* **Hosting:** Vercel Hobby / Netlify Free / Cloudflare Pages Free (\$0/mo SPA)
 
 ---
 
@@ -34,9 +34,9 @@
 
 ---
 
-## 4. Database, Queue & Storage (\$0 Tier)
-* **Provider:** Supabase **Free Tier** (\$0/mo — 500 MB PostgreSQL, 1 GB Storage, 2 GB egress)
-* **Queue:** Built-in PostgreSQL `FOR UPDATE SKIP LOCKED` (zero paid Redis/SQS/brokers)
+## 4. Database, Queue, Storage & Webhooks (\$0 Tier)
+* **Provider:** **Convex Free Tier** (\$0/mo — typed database, real-time queries, built-in file storage, HTTP Actions, and Crons; replaces Supabase Free Tier to avoid the 2-project account limit)
+* **Queue:** Built-in Convex serializable ACID mutations (zero paid Redis/SQS/brokers)
 * **CI/CD:** GitHub Actions Free Tier (\$0/mo for public repos; 2,000 mins/mo private)
 
 ---

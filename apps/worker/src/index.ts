@@ -1,11 +1,10 @@
 import crypto from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
 import pino from 'pino';
 import { createGeminiClient } from './ai.js';
 import { loadWorkerConfig } from './config.js';
+import { createWorkerConvexClient } from './convexClient.js';
 import { startMetricsServer, type WorkerMetricsState } from './metrics.js';
 import { claimNextQueuedRun, reapStalledRuns } from './queue.js';
-import { cleanupExpiredArtifacts } from './retention.js';
 import { executeTestRun } from './runner.js';
 import { dispatchPendingWebhooks } from './webhooks.js';
 
@@ -21,7 +20,7 @@ function sleep(ms: number): Promise<void> {
 async function main(): Promise<void> {
   const config = loadWorkerConfig();
   const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
-  const supabase = createClient(config.SUPABASE_URL, config.SUPABASE_SERVICE_ROLE_KEY);
+  const convex = createWorkerConvexClient(config.CONVEX_URL);
   const ai = createGeminiClient(config.GEMINI_API_KEY);
 
   const state: WorkerMetricsState = {
@@ -41,42 +40,33 @@ async function main(): Promise<void> {
       maxConcurrency: config.WORKER_MAX_CONCURRENCY,
       leaseSeconds: config.WORKER_LEASE_SECONDS,
     },
-    'Tracer worker started',
+    'Tracer worker started (Convex backend)',
   );
 
-  // Periodically reap stalled runs whose worker lease expired
+  // Backup stalled-run reaper alongside Convex cron
   const reapTimer = setInterval(() => {
     if (state.shuttingDown) return;
-    void reapStalledRuns(supabase).then((reaped) => {
-      if (reaped > 0) {
-        logger.warn({ reaped }, 'Reaped stalled runs back to queued');
-      }
-    }).catch((err: unknown) => logger.error({ err }, 'Reaping stalled runs failed'));
+    void reapStalledRuns(convex, config.WORKER_SHARED_SECRET)
+      .then((reaped) => {
+        if (reaped > 0) {
+          logger.warn({ reaped }, 'Reaped stalled runs back to queued');
+        }
+      })
+      .catch((err: unknown) => logger.error({ err }, 'Reaping stalled runs failed'));
   }, 30_000);
-
-  // Enforce organizations.retention_days to keep Supabase Free Tier storage under 1 GB
-  const runRetention = () => {
-    if (state.shuttingDown) return;
-    void cleanupExpiredArtifacts(supabase, logger).then(({ deletedObjects, prunedRuns }) => {
-      if (prunedRuns > 0 || deletedObjects > 0) {
-        logger.info({ deletedObjects, prunedRuns }, 'Pruned expired artifacts');
-      }
-    }).catch((err: unknown) => logger.error({ err }, 'Retention cleanup failed'));
-  };
-  runRetention();
-  const retentionTimer = setInterval(runRetention, 6 * 60 * 60 * 1000);
 
   // Periodically dispatch outbound webhook deliveries with exponential backoff
   let dispatchingWebhooks = false;
   const webhookTimer = setInterval(() => {
-    // A slow batch can outlast the interval; overlapping batches would deliver twice
     if (state.shuttingDown || dispatchingWebhooks) return;
     dispatchingWebhooks = true;
-    void dispatchPendingWebhooks(supabase, logger).then(({ delivered, retried, deadLettered }) => {
-      if (delivered > 0 || retried > 0 || deadLettered > 0) {
-        logger.info({ delivered, retried, deadLettered }, 'Processed outbound webhooks');
-      }
-    }).catch((err: unknown) => logger.error({ err }, 'Webhook dispatch failed'))
+    void dispatchPendingWebhooks(convex, config.WORKER_SHARED_SECRET, logger)
+      .then(({ delivered, retried, deadLettered }) => {
+        if (delivered > 0 || retried > 0 || deadLettered > 0) {
+          logger.info({ delivered, retried, deadLettered }, 'Processed outbound webhooks');
+        }
+      })
+      .catch((err: unknown) => logger.error({ err }, 'Webhook dispatch failed'))
       .finally(() => {
         dispatchingWebhooks = false;
       });
@@ -87,7 +77,6 @@ async function main(): Promise<void> {
     logger.info({ signal, activeRuns: state.activeRuns }, 'Graceful shutdown requested');
     state.shuttingDown = true;
     clearInterval(reapTimer);
-    clearInterval(retentionTimer);
     clearInterval(webhookTimer);
 
     if (activePromises.size > 0) {
@@ -107,7 +96,8 @@ async function main(): Promise<void> {
   while (!state.shuttingDown) {
     if (state.activeRuns < config.WORKER_MAX_CONCURRENCY) {
       const claimed = await claimNextQueuedRun(
-        supabase,
+        convex,
+        config.WORKER_SHARED_SECRET,
         workerId,
         config.WORKER_LEASE_SECONDS,
       ).catch((err: unknown) => {
@@ -117,7 +107,7 @@ async function main(): Promise<void> {
       if (claimed) {
         state.activeRuns += 1;
         const jobPromise = executeTestRun(claimed, {
-          supabase,
+          convex,
           ai,
           config,
           workerId,
@@ -129,10 +119,6 @@ async function main(): Promise<void> {
             } else {
               state.failedRuns += 1;
             }
-          })
-          .catch((err: unknown) => {
-            state.failedRuns += 1;
-            logger.error({ runId: claimed.id, err }, 'Run ended without a saved result');
           })
           .finally(() => {
             state.activeRuns -= 1;

@@ -1,7 +1,7 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 import sharp from 'sharp';
+import { convexFns, type WorkerConvexClient } from './convexClient.js';
 
 export async function compressToWebp(pngBuffer: Buffer): Promise<Buffer> {
   return sharp(pngBuffer)
@@ -46,19 +46,39 @@ export function computePixelDiffRatio(currentPng: Buffer, baselinePng: Buffer): 
 }
 
 export async function uploadArtifact(
-  supabase: SupabaseClient,
-  storagePath: string,
+  convex: WorkerConvexClient,
+  workerSecret: string,
   body: Buffer,
   contentType: string,
-): Promise<string | null> {
-  const { error } = await supabase.storage
-    .from('tracer-artifacts')
-    .upload(storagePath, body, { contentType, upsert: true });
+): Promise<{ storageId: string; url: string | null } | null> {
+  try {
+    const uploadUrl = (await convex.mutation(convexFns.storage.generateUploadUrlForWorker, {
+      worker_secret: workerSecret,
+    })) as string;
 
-  if (error) {
+    const uploadRes = await fetch(uploadUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body,
+      signal: AbortSignal.timeout(30_000),
+    });
+
+    if (!uploadRes.ok) {
+      return null;
+    }
+
+    const { storageId } = (await uploadRes.json()) as { storageId?: string };
+    if (!storageId) {
+      return null;
+    }
+
+    const url = (await convex.query(convexFns.storage.getUrlForWorker, {
+      worker_secret: workerSecret,
+      storage_id: storageId,
+    })) as string | null;
+
+    return { storageId, url };
+  } catch {
     return null;
   }
-
-  const { data } = supabase.storage.from('tracer-artifacts').getPublicUrl(storagePath);
-  return data.publicUrl;
 }

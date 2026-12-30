@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 const WorkerEnvSchema = z.object({
-  SUPABASE_URL: z.string().url(),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
+  CONVEX_URL: z.string().url(),
+  WORKER_SHARED_SECRET: z.string().min(1),
   GEMINI_API_KEY: z.string().min(1),
   SECRETS_ENCRYPTION_KEY_HEX: z
     .string()

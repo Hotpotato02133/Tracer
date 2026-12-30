@@ -3,10 +3,11 @@
 ### 4. `DATABASE.md` (Save in repository root `/DATABASE.md`)
 
 ```markdown
-# DATABASE.md — Production PostgreSQL Schema, Org RBAC, Leases & Audit Logs (v1.0 — \$0 Only)
+# DATABASE.md — Schema Reference (Migrated to Convex `convex/schema.ts`, \$0 Only)
 
-> **Migration Path:** `supabase/migrations/0001_init_tracer.sql` + `0002_v1_orgs_secrets_webhooks.sql`  
-> **\$0 Free-Tier Constraint:** Designed to fit inside **Supabase Free Tier** (500 MB PostgreSQL, 1 GB Storage). Default org limits (`plan_tier = 'free'`, `max_concurrent_runs = 1`, `monthly_run_quota = 100`, `retention_days = 7`) protect free-tier storage, compute, and egress. No paid DB add-ons or external queues (uses Postgres `FOR UPDATE SKIP LOCKED`).
+> **Source of Truth:** `convex/schema.ts` (Convex Free Tier — replaced Supabase Free Tier due to the 2-project account limit).  
+> **\$0 Free-Tier Defaults:** `plan_tier = 'free'`, `max_concurrent_runs = 1`, `monthly_run_quota = 100`, `retention_days = 7`.  
+> The SQL below is retained purely as the historical relational specification for the 9 tables mirrored in `convex/schema.ts`.
 
 ---
 

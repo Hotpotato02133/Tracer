@@ -1,13 +1,14 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { makeFunctionReference } from 'convex/server';
 import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useSecretMetadata } from '../hooks/useTracerData';
-import { useSupabaseAuth } from '../lib/SupabaseAuthProvider';
+import { useConvexAuthState } from '../lib/ConvexAuthProvider';
+
+const upsertSecretRef = makeFunctionReference<'action'>('secrets:upsert');
 
 export function SecretsVaultPage() {
-  const queryClient = useQueryClient();
-  const { client: supabase, isAuthed, orgRole } = useSupabaseAuth();
-  const { data: secrets = [], isError } = useSecretMetadata();
+  const { client, isAuthed, orgRole } = useConvexAuthState();
+  const { data: secrets = [], isError, refetch } = useSecretMetadata();
   const [keyName, setKeyName] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -28,25 +29,22 @@ export function SecretsVaultPage() {
     setKeyName('');
     setSecretValue('');
 
-    if (!supabase || !isAuthed) {
+    if (!client || !isAuthed) {
       setStatusMessage(
-        `Sandbox preview: "${normalizedKey}" cleared from form. Sign in with Clerk + Supabase to encrypt via secrets-upsert Edge Function.`,
+        `Sandbox preview: "${normalizedKey}" cleared from form. Sign in with Clerk + Convex to encrypt via secrets:upsert.`,
       );
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const { data, error } = await supabase.functions.invoke('secrets-upsert', {
-        body: { key_name: normalizedKey, value: valueToSend },
-      });
-      if (error) {
-        setErrorMessage(`Failed to store secret: ${error.message}`);
-        return;
-      }
-      const version = (data as { key_version?: number } | null)?.key_version ?? 1;
+      const result = (await client.action(upsertSecretRef, {
+        key_name: normalizedKey,
+        value: valueToSend,
+      })) as { key_version?: number } | null;
+      const version = result?.key_version ?? 1;
       setStatusMessage(`Encrypted and stored "${normalizedKey}" (v${version}).`);
-      await queryClient.invalidateQueries({ queryKey: ['test-secrets-meta'] });
+      await refetch();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unexpected error storing secret');
     } finally {

@@ -1,63 +1,38 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { encryptSecret, type TestSecret } from '@tracer/shared';
 import pino from 'pino';
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
+import type { WorkerConvexClient } from '../convexClient.js';
 import { compressToWebp, computePixelDiffRatio, decodeToPng } from '../media.js';
 import { claimNextQueuedRun, finalizeRun } from '../queue.js';
-import { cleanupExpiredArtifacts } from '../retention.js';
 import { resolveSecretsInMemory } from '../secrets.js';
 import { dispatchPendingWebhooks } from '../webhooks.js';
 
 const logger = pino({ level: 'silent' });
+const WORKER_SECRET = 'test-worker-secret';
 
-type Call = { table: string; ops: Array<[string, ...unknown[]]> };
+function fakeConvex(options: {
+  query?: (name: unknown, args: Record<string, unknown>) => Promise<unknown>;
+  mutation?: (name: unknown, args: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const queries: Array<{ args: Record<string, unknown> }> = [];
+  const mutations: Array<{ args: Record<string, unknown> }> = [];
 
-/** Records query-builder calls and answers each query with respond(call). */
-function fakeSupabase(respond: (call: Call) => { data?: unknown; error?: { message: string } | null }) {
-  const calls: Call[] = [];
-  const removed: string[] = [];
-  const client = {
-    from(table: string) {
-      const call: Call = { table, ops: [] };
-      calls.push(call);
-      const builder: unknown = new Proxy(
-        {},
-        {
-          get(_target, prop: string) {
-            if (prop === 'then') {
-              return (resolve: (v: unknown) => void) =>
-                resolve({ data: null, error: null, ...respond(call) });
-            }
-            return (...args: unknown[]) => {
-              call.ops.push([prop, ...args]);
-              return builder;
-            };
-          },
-        },
-      );
-      return builder;
+  const client: WorkerConvexClient = {
+    query: async (name, args) => {
+      queries.push({ args });
+      return options.query ? options.query(name, args) : null;
     },
-    rpc: async () => ({ data: null, error: { message: 'permission denied' } }),
-    storage: {
-      from: () => ({
-        remove: async (paths: string[]) => {
-          removed.push(...paths);
-          return { error: null };
-        },
-      }),
+    mutation: async (name, args) => {
+      mutations.push({ args });
+      return options.mutation ? options.mutation(name, args) : null;
     },
   };
-  return { client: client as unknown as SupabaseClient, calls, removed };
-}
 
-function updatePayload(calls: Call[]): Record<string, unknown> {
-  const op = calls.flatMap((c) => c.ops).find(([name]) => name === 'update');
-  return op?.[1] as Record<string, unknown>;
+  return { client, queries, mutations };
 }
 
 describe('Outbound webhook dispatch', () => {
-  // An IP literal avoids a real DNS lookup in the SSRF check
   const delivery = {
     id: 'd1',
     target_url: 'https://1.1.1.1/hook',
@@ -67,23 +42,33 @@ describe('Outbound webhook dispatch', () => {
     max_attempts: 5,
   };
 
-  it('dead-letters exhausted deliveries and excludes them from the queue', async () => {
-    const { client, calls } = fakeSupabase((c) =>
-      c.ops[0]?.[0] === 'select' ? { data: [delivery] } : {},
+  it('dead-letters exhausted deliveries', async () => {
+    const { client, mutations } = fakeConvex({
+      query: async () => [delivery],
+      mutation: async () => ({ ok: true }),
+    });
+    const result = await dispatchPendingWebhooks(
+      client,
+      WORKER_SECRET,
+      logger,
+      async () => new Response('', { status: 500 }),
     );
-    const result = await dispatchPendingWebhooks(client, logger, async () => new Response('', { status: 500 }));
 
     expect(result.deadLettered).toBe(1);
-    expect(updatePayload(calls).dead_lettered_at).toEqual(expect.any(String));
-    expect(calls[0]!.ops).toContainEqual(['is', 'dead_lettered_at', null]);
+    expect(mutations[0]?.args).toMatchObject({
+      delivery_id: 'd1',
+      dead_letter: true,
+      attempt_count: 5,
+    });
   });
 
   it('does not follow redirects, which would bypass the SSRF check', async () => {
-    const { client } = fakeSupabase((c) =>
-      c.ops[0]?.[0] === 'select' ? { data: [{ ...delivery, attempt_count: 0 }] } : {},
-    );
+    const { client } = fakeConvex({
+      query: async () => [{ ...delivery, attempt_count: 0 }],
+      mutation: async () => ({ ok: true }),
+    });
     const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 302 }));
-    const result = await dispatchPendingWebhooks(client, logger, fetchFn);
+    const result = await dispatchPendingWebhooks(client, WORKER_SECRET, logger, fetchFn);
 
     expect(fetchFn.mock.calls[0]![1]).toMatchObject({ redirect: 'manual' });
     expect(result).toEqual({ delivered: 0, retried: 1, deadLettered: 0 });
@@ -91,21 +76,26 @@ describe('Outbound webhook dispatch', () => {
 });
 
 describe('Run leases', () => {
-  it('only saves a result while the worker still holds the run', async () => {
-    const held = fakeSupabase(() => ({ data: [{ id: 'r1' }] }));
-    await finalizeRun(held.client, 'r1', 'w1', { status: 'passed' });
-    expect(held.calls[0]!.ops).toContainEqual(['eq', 'worker_id', 'w1']);
-    expect(held.calls[0]!.ops).toContainEqual(['eq', 'status', 'running']);
-
-    const lost = fakeSupabase(() => ({ data: [] }));
-    await expect(finalizeRun(lost.client, 'r1', 'w1', { status: 'passed' })).rejects.toThrow(
-      'no longer leased',
-    );
+  it('propagates lease loss errors from finalizeRun', async () => {
+    const lost = fakeConvex({
+      mutation: async () => {
+        throw new Error('Run r1 is no longer leased by worker w1');
+      },
+    });
+    await expect(
+      finalizeRun(lost.client, WORKER_SECRET, 'r1', 'w1', { status: 'passed' }),
+    ).rejects.toThrow('no longer leased');
   });
 
   it('reports claim failures instead of looking idle', async () => {
-    const { client } = fakeSupabase(() => ({}));
-    await expect(claimNextQueuedRun(client, 'w1', 60)).rejects.toThrow('permission denied');
+    const { client } = fakeConvex({
+      mutation: async () => {
+        throw new Error('Unauthorized worker request');
+      },
+    });
+    await expect(claimNextQueuedRun(client, WORKER_SECRET, 'w1', 60)).rejects.toThrow(
+      'Unauthorized worker request',
+    );
   });
 });
 
@@ -139,27 +129,5 @@ describe('Visual diffing', () => {
       .toBuffer();
     const stored = await compressToWebp(screenshot);
     expect(computePixelDiffRatio(await decodeToPng(stored), await decodeToPng(stored))).toBe(0);
-  });
-});
-
-describe('Artifact retention', () => {
-  it('removes screenshots of errored runs that never produced a trace', async () => {
-    const { client, removed } = fakeSupabase((c) => {
-      const columns = String(c.ops[0]?.[1] ?? '');
-      if (c.table === 'organizations') return { data: [{ id: 'o1', retention_days: 7 }] };
-      if (c.table === 'test_runs' && columns.includes('run_steps!inner')) {
-        return { data: [{ id: 'r1', trace_archive_url: null }] };
-      }
-      if (c.table === 'run_steps' && c.ops[0]?.[0] === 'select') {
-        return {
-          data: [{ id: 's1', screenshot_url: 'https://x/tracer-artifacts/o1/p1/r1/step-0.webp' }],
-        };
-      }
-      return { data: [] };
-    });
-
-    const result = await cleanupExpiredArtifacts(client, logger);
-    expect(removed).toEqual(['o1/p1/r1/step-0.webp']);
-    expect(result.prunedRuns).toBe(1);
   });
 });
