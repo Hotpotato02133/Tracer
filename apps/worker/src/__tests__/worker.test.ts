@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import { withRateLimitBackoff } from '../ai.js';
 import { loadWorkerConfig } from '../config.js';
 import { compressToWebp, computePixelDiffRatio } from '../media.js';
-import { extractStoragePath } from '../retention.js';
 import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from '../secrets.js';
 import {
   computeWebhookBackoffMs,
@@ -30,8 +29,8 @@ function makeSolidPng(width: number, height: number, r: number, g: number, b: nu
 
 describe('Worker Config', () => {
   const validEnv = {
-    SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+    CONVEX_URL: 'https://example-app.convex.cloud',
+    WORKER_SHARED_SECRET: '0123456789abcdef0123456789abcdef',
     GEMINI_API_KEY: 'gemini-key',
     SECRETS_ENCRYPTION_KEY_HEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   };
@@ -95,7 +94,7 @@ describe('Media & Pixelmatch Diffing', () => {
   });
 });
 
-describe('Free-Tier 429 Backoff & Retention Helpers', () => {
+describe('Free-Tier 429 Backoff', () => {
   it('retries on 429 RESOURCE_EXHAUSTED and succeeds', async () => {
     let attempts = 0;
     const delays: number[] = [];
@@ -136,16 +135,6 @@ describe('Free-Tier 429 Backoff & Retention Helpers', () => {
       ),
     ).rejects.toThrow('400 Invalid request');
     expect(attempts).toBe(1);
-  });
-
-  it('extracts storage object path from public artifact URLs', () => {
-    expect(
-      extractStoragePath(
-        'https://xyz.supabase.co/storage/v1/object/public/tracer-artifacts/org-1/proj-1/run-1/step-0.webp?download=1',
-      ),
-    ).toBe('org-1/proj-1/run-1/step-0.webp');
-    expect(extractStoragePath('https://example.com/other.png')).toBeNull();
-    expect(extractStoragePath(null)).toBeNull();
   });
 });
 

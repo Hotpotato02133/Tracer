@@ -23,16 +23,16 @@ Tracer separates **Control Plane**, **Ingress/Webhooks**, **Data/Storage**, and 
      (HMAC Verified) -----> [Free Serverless / Edge Handler] ----+
                                                                  |
 +----------------------------------------------------------------+----------------------+
-|                 DATA, AUTH & STORAGE (Supabase Free Tier — \$0/mo)                    |
-|  [PostgreSQL (500 MB) + Org RBAC RLS]      [Storage (1 GB): tracer-artifacts]         |
-|   - organizations, org_members              - /{org_id}/{project_id}/{run_id}/        |
-|   - projects, test_secrets (ciphertext)       ├── step-{i}.webp (WebP Q80, ~30–80 KB) |
-|   - test_suites, webhook_deliveries           ├── baseline-step-{i}.webp              |
-|   - test_runs, run_steps, audit_logs          └── trace.zip (7-day retention cleanup) |
-|   - RPCs: claim_next_queued_run(), reap_stalled_runs(), check_org_quota()             |
+|                 DATA, AUTH & STORAGE (Convex Free Tier — \$0/mo)                      |
+|  [Typed Schema + Org RBAC Guards]           [Built-in File Storage (_storage)]        |
+|   - organizations (linked to Clerk)         - step WebP Q80 (~30–80 KB)               |
+|   - projects, test_secrets (ciphertext)     - baseline WebP references                |
+|   - test_suites, webhook_deliveries         - trace.zip (7-day cron retention cleanup)|
+|   - test_runs, run_steps, audit_logs        - HTTP Action: POST /webhooks/pr          |
+|   - Mutations: claimNextQueuedRun(), finalize(), reapStalledRuns()                    |
 +------------------------------------+--------------------------------------------------+
                                      ^
-        Atomic Row Lock (SKIP LOCKED)| Service Role Writes, Artifacts & Metrics
+        ACID Serializable Mutations  | WORKER_SHARED_SECRET Auth, Artifacts & Metrics
          (No Redis/SQS — \$0 queue)  |
 +------------------------------------+--------------------------------------------------+
 |           EXECUTION PLANE (apps/worker — Free Tier / GitHub Actions / Local)          |
@@ -47,8 +47,8 @@ Tracer separates **Control Plane**, **Ingress/Webhooks**, **Data/Storage**, and 
 ```
 
 ## 2. \$0 Free-Tier Design Tradeoffs
-* **Queue:** Uses PostgreSQL `FOR UPDATE SKIP LOCKED` instead of paid Redis/SQS/RabbitMQ.
+* **Queue:** Uses Convex's serializable ACID mutations instead of paid Redis/SQS/RabbitMQ.
 * **Worker Hosting:** Designed for a single free-tier container host (Render Free / Oracle Cloud Always Free), **GitHub Actions free runner minutes**, or local Docker — no paid horizontal autoscaling required.
-* **Storage Protection:** WebP Q80 resizing + default `7`-day retention keeps `tracer-artifacts` well below Supabase Free Tier's 1 GB limit.
+* **Storage Protection:** WebP Q80 resizing + default `7`-day retention keeps Convex file storage small.
 * **AI Cost Protection:** Deterministic `pixelmatch` diffs run locally at \$0; Gemini calls stay inside the Google AI Studio free tier with bounded step/snapshot limits and `429` exponential backoff.
 ```

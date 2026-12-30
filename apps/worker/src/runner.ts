@@ -2,26 +2,32 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { GoogleGenAI } from '@google/genai';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  validateExternalUrl,
   validateExternalUrlWithDns,
   type PlannedAction,
   type StepStatus,
 } from '@tracer/shared';
 import type { Logger } from 'pino';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Locator, type Page } from 'playwright';
 import { evaluateStep, planTestSteps, selfHealLocator } from './ai.js';
+import type { WorkerConfig } from './config.js';
+import { convexFns, type WorkerConvexClient } from './convexClient.js';
+import { startEgressProxy } from './egressProxy.js';
 import {
   compressToWebp,
   computePixelDiffRatio,
+  decodeToPng,
   fetchBaselineAsPng,
   uploadArtifact,
 } from './media.js';
-import { checkOrgQuota, fetchRunContext, renewRunLease } from './queue.js';
+import { fetchRunContext, finalizeRun, renewRunLease, type ClaimedRun } from './queue.js';
 import { resolveSecretsInMemory, sanitizePayload, sanitizeText } from './secrets.js';
-import type { WorkerConfig } from './config.js';
-import type { TestRun } from '@tracer/shared';
+
+const HEALABLE_ACTIONS: ReadonlySet<PlannedAction['action_type']> = new Set([
+  'click',
+  'fill',
+  'wait_for',
+]);
 
 async function getPrunedA11ySnapshot(page: Page): Promise<string> {
   try {
@@ -70,43 +76,40 @@ async function performAction(
 }
 
 export async function executeTestRun(
-  run: TestRun,
+  run: ClaimedRun,
   deps: {
-    supabase: SupabaseClient;
+    convex: WorkerConvexClient;
     ai: GoogleGenAI;
     config: WorkerConfig;
     workerId: string;
     logger: Logger;
   },
 ): Promise<'passed' | 'failed' | 'error'> {
-  const { supabase, ai, config, workerId, logger } = deps;
+  const { convex, ai, config, workerId, logger } = deps;
   const startedAtMs = Date.now();
-  const artifactPrefix = `${run.id}`;
+  const workerSecret = config.WORKER_SHARED_SECRET;
 
   const heartbeat = setInterval(() => {
-    void renewRunLease(supabase, run.id, workerId, config.WORKER_LEASE_SECONDS);
+    void renewRunLease(convex, workerSecret, run.id, workerId, config.WORKER_LEASE_SECONDS).catch(
+      (err: unknown) => logger.warn({ runId: run.id, err }, 'Failed to renew run lease'),
+    );
   }, Math.max(5_000, Math.floor((config.WORKER_LEASE_SECONDS * 1000) / 3)));
 
   const tracePath = path.join(os.tmpdir(), `tracer-trace-${run.id}.zip`);
   let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  let proxy: Awaited<ReturnType<typeof startEgressProxy>> | null = null;
   let secretValues: string[] = [];
 
   try {
-    const ctx = await fetchRunContext(supabase, run);
-    const quota = await checkOrgQuota(supabase, ctx.organization.id);
-    if (quota && !quota.allowed) {
-      const msg = `Monthly free-tier run quota exceeded (${quota.usedThisMonth}/${quota.monthlyLimit}).`;
-      logger.warn({ runId: run.id, orgId: ctx.organization.id }, msg);
-      await supabase
-        .from('test_runs')
-        .update({
-          status: 'cancelled',
-          ai_summary: msg,
-          duration_ms: Date.now() - startedAtMs,
-          lease_expires_at: null,
-          completed_at: new Date().toISOString(),
-        })
-        .eq('id', run.id);
+    const ctx = await fetchRunContext(convex, workerSecret, run.id);
+    if (!ctx.quota.allowed) {
+      const msg = `Monthly free-tier run quota exceeded (${ctx.quota.used}/${ctx.quota.limit}).`;
+      logger.warn({ runId: run.id, orgId: ctx.project.org_id }, msg);
+      await finalizeRun(convex, workerSecret, run.id, workerId, {
+        status: 'cancelled',
+        ai_summary: msg,
+        duration_ms: Date.now() - startedAtMs,
+      });
       return 'error';
     }
 
@@ -123,7 +126,21 @@ export async function executeTestRun(
       availableSecretKeys: Array.from(resolvedSecrets.byKey.keys()),
     });
 
-    browser = await chromium.launch({ headless: true });
+    for (const { secret_ref: ref } of plan.steps) {
+      if (ref && !resolvedSecrets.byKey.has(ref)) {
+        throw new Error(`Plan needs secret "${ref}", which is not in the vault`);
+      }
+    }
+    // Traces record typed values, DOM snapshots, and request bodies, none of which can be redacted
+    const recordTrace = !plan.steps.some((step) => step.secret_ref);
+
+    // All browser traffic goes through a proxy that refuses private and internal addresses
+    proxy = await startEgressProxy();
+    browser = await chromium.launch({
+      headless: true,
+      proxy: { server: proxy.url },
+      args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+    });
     const browserContext = await browser.newContext({
       viewport: {
         width: ctx.project.viewport_width,
@@ -131,21 +148,9 @@ export async function executeTestRun(
       },
     });
 
-    // Enforce SSRF protection on every browser network request
-    await browserContext.route('**/*', (route) => {
-      const reqUrl = route.request().url();
-      if (reqUrl.startsWith('data:') || reqUrl.startsWith('blob:')) {
-        return route.continue();
-      }
-      try {
-        validateExternalUrl(reqUrl);
-        return route.continue();
-      } catch {
-        return route.abort('blockedbyclient');
-      }
-    });
-
-    await browserContext.tracing.start({ screenshots: true, snapshots: true });
+    if (recordTrace) {
+      await browserContext.tracing.start({ screenshots: true, snapshots: true });
+    }
     const page = await browserContext.newPage();
 
     let consoleErrors: string[] = [];
@@ -160,45 +165,27 @@ export async function executeTestRun(
       networkFailures.push(sanitizeText(`${req.method()} ${req.url()}`, secretValues));
     });
 
-    // Load baseline screenshots from the most recent passing run of this suite
-    const baselineByStep = new Map<number, string>();
-    const { data: prevRuns } = await supabase
-      .from('test_runs')
-      .select('id')
-      .eq('suite_id', ctx.suite.id)
-      .eq('status', 'passed')
-      .neq('id', run.id)
-      .order('completed_at', { ascending: false })
-      .limit(1);
-
-    const prevRunId = (prevRuns as Array<{ id: string }> | null)?.[0]?.id;
-    if (prevRunId) {
-      const { data: prevSteps } = await supabase
-        .from('run_steps')
-        .select('step_index, screenshot_url')
-        .eq('run_id', prevRunId)
-        .not('screenshot_url', 'is', null);
-
-      for (const s of (prevSteps as Array<{ step_index: number; screenshot_url: string | null }> | null) ?? []) {
-        if (s.screenshot_url) {
-          baselineByStep.set(s.step_index, s.screenshot_url);
-        }
-      }
-    }
+    const baselineByStep = new Map(ctx.baselines.map((b) => [b.step_index, b]));
 
     let allPassed = true;
     let totalConfidence = 0;
+    const secretFields: Locator[] = [];
+    const deadlineMs = Date.now() + ctx.suite.timeout_ms;
 
     for (let i = 0; i < plan.steps.length; i++) {
+      if (Date.now() > deadlineMs) {
+        throw new Error(
+          `Run exceeded its ${ctx.suite.timeout_ms / 1000}s timeout after ${i} of ${plan.steps.length} steps`,
+        );
+      }
+
       const action = plan.steps[i]!;
       const stepStart = Date.now();
       consoleErrors = [];
       networkFailures = [];
 
       const fillValue =
-        action.secret_ref && resolvedSecrets.byKey.has(action.secret_ref)
-          ? (resolvedSecrets.byKey.get(action.secret_ref) ?? '')
-          : (action.value ?? '');
+        (action.secret_ref ? resolvedSecrets.byKey.get(action.secret_ref) : action.value) ?? '';
 
       let resolvedSelector = action.locator_hint;
       let stepStatus: StepStatus = 'passed';
@@ -206,15 +193,17 @@ export async function executeTestRun(
       try {
         await performAction(page, action, resolvedSelector, fillValue, ctx.project.base_url);
       } catch {
-        // Attempt self-healing via pruned accessibility snapshot
-        const a11ySnapshot = await getPrunedA11ySnapshot(page);
-        const healed = await selfHealLocator(ai, {
-          targetDescription: action.target_description,
-          originalHint: action.locator_hint,
-          a11ySnapshot,
-        });
+        // Attempt self-healing via pruned accessibility snapshot. The snapshot includes the values
+        // of filled inputs, so redact it before it reaches Gemini.
+        const healed = HEALABLE_ACTIONS.has(action.action_type)
+          ? await selfHealLocator(ai, {
+              targetDescription: action.target_description,
+              originalHint: action.locator_hint,
+              a11ySnapshot: sanitizeText(await getPrunedA11ySnapshot(page), secretValues),
+            })
+          : null;
 
-        if (healed.found && healed.resolved_selector) {
+        if (healed?.found && healed.resolved_selector) {
           try {
             resolvedSelector = healed.resolved_selector;
             await performAction(page, action, resolvedSelector, fillValue, ctx.project.base_url);
@@ -229,18 +218,30 @@ export async function executeTestRun(
         }
       }
 
-      const screenshotPng = await page.screenshot({ type: 'png' });
-      const webpBuffer = await compressToWebp(screenshotPng);
-      const storagePath = `${ctx.organization.id}/${ctx.project.id}/${artifactPrefix}/step-${i}.webp`;
-      const screenshotUrl = await uploadArtifact(supabase, storagePath, webpBuffer, 'image/webp');
+      if (
+        action.action_type === 'fill' &&
+        action.secret_ref &&
+        resolvedSelector &&
+        stepStatus !== 'failed'
+      ) {
+        secretFields.push(page.locator(resolvedSelector).first());
+      }
 
-      const baselineScreenshotUrl = baselineByStep.get(i) ?? null;
+      // Screenshots are stored and sent to Gemini, so cover fields that hold secrets
+      const screenshotPng = await page.screenshot({ type: 'png', mask: secretFields });
+      const webpBuffer = await compressToWebp(screenshotPng);
+      const screenshotId = await uploadArtifact(convex, workerSecret, webpBuffer, 'image/webp');
+      if (!screenshotId) {
+        logger.warn({ runId: run.id, step: i }, 'Screenshot upload failed');
+      }
+
+      const baseline = baselineByStep.get(i);
       let pixelDiffRatio: number | null = null;
-      if (baselineScreenshotUrl) {
-        const baselinePng = await fetchBaselineAsPng(baselineScreenshotUrl);
+      if (baseline) {
+        const baselinePng = await fetchBaselineAsPng(baseline.url);
         if (baselinePng) {
           try {
-            pixelDiffRatio = computePixelDiffRatio(screenshotPng, baselinePng);
+            pixelDiffRatio = computePixelDiffRatio(await decodeToPng(webpBuffer), baselinePng);
           } catch {
             pixelDiffRatio = null;
           }
@@ -262,51 +263,49 @@ export async function executeTestRun(
       }
       totalConfidence += evaluation.confidence;
 
-      await supabase.from('run_steps').insert({
+      await convex.mutation(convexFns.runs.recordStep, {
+        worker_secret: workerSecret,
+        worker_id: workerId,
         run_id: run.id,
         step_index: i,
         action_type: action.action_type,
         target_description: sanitizeText(action.target_description, secretValues),
-        resolved_selector: resolvedSelector ? sanitizeText(resolvedSelector, secretValues) : null,
+        ...(resolvedSelector
+          ? { resolved_selector: sanitizeText(resolvedSelector, secretValues) }
+          : {}),
         status: stepStatus,
         eval_reasoning: sanitizeText(evaluation.eval_reasoning, secretValues),
-        screenshot_url: screenshotUrl,
-        baseline_screenshot_url: baselineScreenshotUrl,
-        pixel_diff_ratio: pixelDiffRatio,
+        ...(screenshotId ? { screenshot_storage_id: screenshotId } : {}),
+        ...(baseline ? { baseline_storage_id: baseline.storage_id } : {}),
+        ...(pixelDiffRatio !== null ? { pixel_diff_ratio: pixelDiffRatio } : {}),
         console_errors: sanitizePayload(consoleErrors, secretValues),
         network_failures: sanitizePayload(networkFailures, secretValues),
         duration_ms: Date.now() - stepStart,
       });
     }
 
-    await browserContext.tracing.stop({ path: tracePath });
-    const traceBuffer = await fs.readFile(tracePath);
-    const traceUrl = await uploadArtifact(
-      supabase,
-      `${ctx.organization.id}/${ctx.project.id}/${artifactPrefix}/trace.zip`,
-      traceBuffer,
-      'application/zip',
-    );
+    let traceId: string | null = null;
+    if (recordTrace) {
+      await browserContext.tracing.stop({ path: tracePath });
+      traceId = await uploadArtifact(
+        convex,
+        workerSecret,
+        await fs.readFile(tracePath),
+        'application/zip',
+      );
+    }
 
     const finalStatus = allPassed ? 'passed' : 'failed';
     const avgScore =
       plan.steps.length > 0 ? Number((totalConfidence / plan.steps.length).toFixed(2)) : 0;
 
-    await supabase
-      .from('test_runs')
-      .update({
-        status: finalStatus,
-        overall_eval_score: avgScore,
-        ai_summary: sanitizeText(
-          `Executed ${plan.steps.length} steps with status=${finalStatus} (avg confidence ${avgScore}%).`,
-          secretValues,
-        ),
-        duration_ms: Date.now() - startedAtMs,
-        trace_archive_url: traceUrl,
-        lease_expires_at: null,
-        completed_at: new Date().toISOString(),
-      })
-      .eq('id', run.id);
+    await finalizeRun(convex, workerSecret, run.id, workerId, {
+      status: finalStatus,
+      overall_eval_score: avgScore,
+      ai_summary: `Executed ${plan.steps.length} steps with status=${finalStatus} (avg confidence ${avgScore}%).`,
+      duration_ms: Date.now() - startedAtMs,
+      ...(traceId ? { trace_storage_id: traceId } : {}),
+    });
 
     return finalStatus;
   } catch (err) {
@@ -316,16 +315,11 @@ export async function executeTestRun(
     );
     logger.error({ runId: run.id, err: safeMsg }, 'Test run failed with worker error');
 
-    await supabase
-      .from('test_runs')
-      .update({
-        status: 'error',
-        ai_summary: safeMsg,
-        duration_ms: Date.now() - startedAtMs,
-        lease_expires_at: null,
-        completed_at: new Date().toISOString(),
-      })
-      .eq('id', run.id);
+    await finalizeRun(convex, workerSecret, run.id, workerId, {
+      status: 'error',
+      ai_summary: safeMsg,
+      duration_ms: Date.now() - startedAtMs,
+    });
 
     return 'error';
   } finally {
@@ -333,6 +327,7 @@ export async function executeTestRun(
     if (browser) {
       await browser.close().catch(() => undefined);
     }
+    await proxy?.close();
     await fs.unlink(tracePath).catch(() => undefined);
   }
 }

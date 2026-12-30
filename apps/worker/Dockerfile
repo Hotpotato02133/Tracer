@@ -1,4 +1,5 @@
-FROM mcr.microsoft.com/playwright:v1.49.0-noble
+# Must match the playwright version in pnpm-lock.yaml, or its Chromium build will be missing
+FROM mcr.microsoft.com/playwright:v1.66.1-noble
 
 WORKDIR /app
 

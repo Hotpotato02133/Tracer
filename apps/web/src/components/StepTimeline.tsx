@@ -192,8 +192,7 @@ export function StepTimeline({ steps }: { steps: RunStep[] }) {
               </div>
             ) : (
               <div className="rounded border border-dashed border-slate-800 bg-slate-950/40 p-3 text-xs text-slate-500">
-                WebP screenshots appear here when a live worker executes this step and uploads to{' '}
-                <code className="font-mono">tracer-artifacts</code>.
+                WebP screenshots appear here when a live worker executes this step.
               </div>
             )}
           </div>

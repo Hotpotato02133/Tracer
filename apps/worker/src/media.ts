@@ -1,7 +1,7 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 import sharp from 'sharp';
+import { convexFns, type WorkerConvexClient } from './convexClient.js';
 
 export async function compressToWebp(pngBuffer: Buffer): Promise<Buffer> {
   return sharp(pngBuffer)
@@ -10,15 +10,16 @@ export async function compressToWebp(pngBuffer: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
+/** Decodes a stored screenshot so current and baseline images are compared at the same size. */
+export async function decodeToPng(image: Buffer): Promise<Buffer> {
+  return sharp(image).png().toBuffer();
+}
+
 export async function fetchBaselineAsPng(url: string): Promise<Buffer | null> {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return null;
-    const raw = Buffer.from(await res.arrayBuffer());
-    return await sharp(raw)
-      .resize({ width: 1280, height: 720, fit: 'inside', withoutEnlargement: true })
-      .png()
-      .toBuffer();
+    return await decodeToPng(Buffer.from(await res.arrayBuffer()));
   } catch {
     return null;
   }
@@ -44,20 +45,29 @@ export function computePixelDiffRatio(currentPng: Buffer, baselinePng: Buffer): 
   return Number((diffPixels / totalPixels).toFixed(5));
 }
 
+/** Uploads a file to Convex storage and returns its storage ID, or null if that failed. */
 export async function uploadArtifact(
-  supabase: SupabaseClient,
-  storagePath: string,
+  convex: WorkerConvexClient,
+  workerSecret: string,
   body: Buffer,
   contentType: string,
 ): Promise<string | null> {
-  const { error } = await supabase.storage
-    .from('tracer-artifacts')
-    .upload(storagePath, body, { contentType, upsert: true });
+  try {
+    const uploadUrl = (await convex.mutation(convexFns.storage.generateUploadUrlForWorker, {
+      worker_secret: workerSecret,
+    })) as string;
 
-  if (error) {
+    const uploadRes = await fetch(uploadUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body,
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!uploadRes.ok) return null;
+
+    const { storageId } = (await uploadRes.json()) as { storageId?: string };
+    return storageId ?? null;
+  } catch {
     return null;
   }
-
-  const { data } = supabase.storage.from('tracer-artifacts').getPublicUrl(storagePath);
-  return data.publicUrl;
 }

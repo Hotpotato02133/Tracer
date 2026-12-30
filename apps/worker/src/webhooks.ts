@@ -1,13 +1,22 @@
 import crypto from 'node:crypto';
-import type { SupabaseClient } from '@supabase/supabase-js';
-import { validateExternalUrlWithDns, type WebhookDelivery } from '@tracer/shared';
+import { validateExternalUrlWithDns } from '@tracer/shared';
 import type { Logger } from 'pino';
+import { convexFns, type WorkerConvexClient } from './convexClient.js';
 
 export interface ParsedPrWebhook {
   repoFullName: string;
   gitSha: string;
   prNumber: number | null;
   action: string;
+}
+
+export interface PendingWebhookDelivery {
+  id: string;
+  target_url: string;
+  event_type: string;
+  payload: Record<string, unknown>;
+  attempt_count: number;
+  max_attempts: number;
 }
 
 export function verifyGithubSignature(
@@ -73,7 +82,6 @@ export function parsePrWebhookPayload(
     };
   }
 
-  // GitLab Merge Request Hook
   const project = payload.project as { path_with_namespace?: unknown } | undefined;
   const attrs = payload.object_attributes as
     | { action?: unknown; iid?: unknown; last_commit?: { id?: unknown } }
@@ -103,7 +111,8 @@ export function computeWebhookBackoffMs(attemptCount: number): number {
 }
 
 export async function dispatchPendingWebhooks(
-  supabase: SupabaseClient,
+  convex: WorkerConvexClient,
+  workerSecret: string,
   logger: Logger,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ delivered: number; retried: number; deadLettered: number }> {
@@ -111,24 +120,11 @@ export async function dispatchPendingWebhooks(
   let retried = 0;
   let deadLettered = 0;
 
-  const nowIso = new Date().toISOString();
-  const { data: pending, error } = await supabase
-    .from('webhook_deliveries')
-    .select('*')
-    .is('delivered_at', null)
-    .lte('next_attempt_at', nowIso)
-    .order('next_attempt_at', { ascending: true })
-    .limit(20);
+  const pending = (await convex.query(convexFns.webhooks.listPendingForWorker, {
+    worker_secret: workerSecret,
+  })) as PendingWebhookDelivery[];
 
-  if (error || !pending || pending.length === 0) {
-    return { delivered, retried, deadLettered };
-  }
-
-  for (const row of pending as WebhookDelivery[]) {
-    if (row.attempt_count >= row.max_attempts) {
-      continue;
-    }
-
+  for (const row of pending) {
     const nextAttemptCount = row.attempt_count + 1;
     try {
       await validateExternalUrlWithDns(row.target_url);
@@ -141,18 +137,17 @@ export async function dispatchPendingWebhooks(
           'X-Tracer-Delivery-Id': row.id,
         },
         body: JSON.stringify(row.payload),
+        // Redirects could point at internal hosts that skipped the SSRF check above
+        redirect: 'manual',
         signal: AbortSignal.timeout(10_000),
       });
 
       if (res.ok) {
-        await supabase
-          .from('webhook_deliveries')
-          .update({
-            attempt_count: nextAttemptCount,
-            delivered_at: new Date().toISOString(),
-            last_error: null,
-          })
-          .eq('id', row.id);
+        await convex.mutation(convexFns.webhooks.markDeliveredForWorker, {
+          worker_secret: workerSecret,
+          delivery_id: row.id,
+          attempt_count: nextAttemptCount,
+        });
         delivered += 1;
         continue;
       }
@@ -161,18 +156,16 @@ export async function dispatchPendingWebhooks(
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Unknown delivery error';
       const isDeadLetter = nextAttemptCount >= row.max_attempts;
-      const nextAttemptAt = new Date(
-        Date.now() + computeWebhookBackoffMs(nextAttemptCount),
-      ).toISOString();
+      const nextAttemptAtMs = Date.now() + computeWebhookBackoffMs(nextAttemptCount);
 
-      await supabase
-        .from('webhook_deliveries')
-        .update({
-          attempt_count: nextAttemptCount,
-          next_attempt_at: nextAttemptAt,
-          last_error: errMsg.slice(0, 500),
-        })
-        .eq('id', row.id);
+      await convex.mutation(convexFns.webhooks.markFailedForWorker, {
+        worker_secret: workerSecret,
+        delivery_id: row.id,
+        attempt_count: nextAttemptCount,
+        next_attempt_at_ms: nextAttemptAtMs,
+        last_error: errMsg.slice(0, 500),
+        dead_letter: isDeadLetter,
+      });
 
       if (isDeadLetter) {
         deadLettered += 1;

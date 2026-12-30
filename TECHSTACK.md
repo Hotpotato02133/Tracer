@@ -19,9 +19,9 @@
 
 ## 2. Control Plane (`/apps/web`)
 * **UI:** React `19.x`, Vite `6.x`, Tailwind CSS `3.4+`, `shadcn/ui`, `lucide-react`
-* **State & Data:** `@tanstack/react-query` `5.x`, `@supabase/supabase-js` `2.x`, `react-router-dom` `7.x`
-* **Auth & Orgs:** Clerk **Free Tier** (`@clerk/clerk-react`, up to 10k MAU, \$0/mo) with organization claims synced to Supabase JWT (`org_id`, `org_role`), plus zero-login Sandbox Mode fallback
-* **Hosting:** Vercel Hobby / Netlify Free / Cloudflare Pages Free (\$0/mo SPA + free serverless/edge webhook receiver)
+* **State & Data:** `convex/react` + `convex/react-clerk` (real-time reactive queries, zero React Query boilerplate)
+* **Auth & Orgs:** Clerk **Free Tier** (`@clerk/clerk-react`, up to 10k MAU, \$0/mo) with organization claims (`org_id`, `org_role`) synced via Clerk's `convex` JWT template, plus zero-login Sandbox Mode fallback
+* **Hosting:** Vercel Hobby / Netlify Free / Cloudflare Pages Free (\$0/mo SPA)
 
 ---
 
@@ -34,9 +34,9 @@
 
 ---
 
-## 4. Database, Queue & Storage (\$0 Tier)
-* **Provider:** Supabase **Free Tier** (\$0/mo — 500 MB PostgreSQL, 1 GB Storage, 2 GB egress)
-* **Queue:** Built-in PostgreSQL `FOR UPDATE SKIP LOCKED` (zero paid Redis/SQS/brokers)
+## 4. Database, Queue, Storage & Webhooks (\$0 Tier)
+* **Provider:** **Convex Free Tier** (\$0/mo — typed database, real-time queries, built-in file storage, HTTP Actions, and Crons; replaces Supabase Free Tier to avoid the 2-project account limit)
+* **Queue:** Built-in Convex serializable ACID mutations (zero paid Redis/SQS/brokers)
 * **CI/CD:** GitHub Actions Free Tier (\$0/mo for public repos; 2,000 mins/mo private)
 
 ---
@@ -50,19 +50,19 @@
 
 ```bash
 # Control Plane (apps/web)
-VITE_SUPABASE_URL=[https://your-project.supabase.co](https://your-project.supabase.co)
-VITE_SUPABASE_ANON_KEY=your-anon-key
+VITE_CONVEX_URL=https://your-deployment.convex.cloud
 VITE_CLERK_PUBLISHABLE_KEY=pk_test_...
 
-# Webhook Ingress (Serverless / Edge)
-GITHUB_WEBHOOK_SECRET=whsec_...
-SUPABASE_URL=[https://your-project.supabase.co](https://your-project.supabase.co)
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-
 # Execution Plane (apps/worker)
+CONVEX_URL=https://your-deployment.convex.cloud
+WORKER_SHARED_SECRET=64-hex-char-shared-secret
 GEMINI_API_KEY=your-gemini-api-key
 SECRETS_ENCRYPTION_KEY_HEX=64-hex-char-256-bit-key
-WORKER_POLL_INTERVAL_MS=1500
+WORKER_POLL_INTERVAL_MS=5000
 WORKER_MAX_CONCURRENCY=2
 WORKER_LEASE_SECONDS=60
 METRICS_PORT=9090
+
+# Convex deployment (npx convex env set)
+# CLERK_JWT_ISSUER_DOMAIN, WORKER_SHARED_SECRET, SECRETS_ENCRYPTION_KEY_HEX,
+# GITHUB_WEBHOOK_SECRET, GITLAB_WEBHOOK_SECRET

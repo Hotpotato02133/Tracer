@@ -1,31 +1,64 @@
 import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useSecretMetadata } from '../hooks/useTracerData';
+import { useConvexAuthState } from '../lib/ConvexAuthProvider';
+import { convexApi, userMessage } from '../lib/convexApi';
 
 export function SecretsVaultPage() {
-  const { data: secrets = [] } = useSecretMetadata();
+  const { client, isAuthed, orgRole } = useConvexAuthState();
+  const { data: secrets, error } = useSecretMetadata();
   const [keyName, setKeyName] = useState('');
   const [secretValue, setSecretValue] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const handleSubmit = (e: FormEvent) => {
+  const normalizedRole = orgRole?.replace(/^org:/, '') ?? null;
+  const canWrite = !isAuthed || normalizedRole === 'owner' || normalizedRole === 'admin';
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
+    setStatusMessage(null);
     const normalizedKey = keyName.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
     if (!normalizedKey || !secretValue) return;
-    setStatusMessage(
-      `Ready to encrypt "${normalizedKey}" via server-side AES-256-GCM endpoint (plaintext cleared from form).`,
-    );
+
+    const valueToSend = secretValue;
     setKeyName('');
     setSecretValue('');
+
+    if (!client || !isAuthed) {
+      setStatusMessage(
+        `Sandbox preview: "${normalizedKey}" cleared from form. Sign in to encrypt and store secrets.`,
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const { key_version } = await client.action(convexApi.upsertSecret, {
+        key_name: normalizedKey,
+        value: valueToSend,
+      });
+      setStatusMessage(`Encrypted and stored "${normalizedKey}" (v${key_version}).`);
+    } catch (err) {
+      setErrorMessage(`Could not store the secret. ${userMessage(err)}`);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <div className="space-y-6">
+      {error && (
+        <p className="text-sm text-rose-400">Could not load your secrets. {error}</p>
+      )}
+
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Encrypted Secrets Vault</h1>
         <p className="text-sm text-slate-400 mt-1">
           AES-256-GCM envelope-encrypted credentials. Ciphertext is decrypted only in worker memory
-          and automatically redacted from logs and traces.
+          and redacted from logs. Runs that use a secret record no trace.
         </p>
       </div>
 
@@ -64,11 +97,18 @@ export function SecretsVaultPage() {
         </div>
         <button
           type="submit"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors"
+          disabled={isSubmitting || !canWrite}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition-colors"
         >
           <Lock className="h-4 w-4" />
-          <span>Encrypt &amp; Store</span>
+          <span>{isSubmitting ? 'Encrypting...' : 'Encrypt & Store'}</span>
         </button>
+        {!canWrite && (
+          <p className="text-xs text-amber-400">
+            Read-only: only organization owners and admins can add or rotate secrets.
+          </p>
+        )}
+        {errorMessage && <p className="text-xs text-rose-400">{errorMessage}</p>}
         {statusMessage && <p className="text-xs text-emerald-400">{statusMessage}</p>}
       </form>
 

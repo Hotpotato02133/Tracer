@@ -1,27 +1,7 @@
-export type PlanTier = 'free' | 'pro' | 'team' | 'enterprise';
-export type OrgRole = 'owner' | 'admin' | 'member' | 'viewer';
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'error' | 'cancelled';
 export type TriggerSource = 'manual' | 'webhook' | 'schedule' | 'api' | 'demo';
 export type ActionType = 'goto' | 'click' | 'fill' | 'wait_for' | 'assert_visual';
 export type StepStatus = 'passed' | 'failed' | 'healed' | 'skipped';
-
-export interface Organization {
-  id: string;
-  name: string;
-  slug: string;
-  plan_tier: PlanTier;
-  max_concurrent_runs: number;
-  monthly_run_quota: number;
-  retention_days: number;
-  created_at: string;
-}
-
-export interface OrgMember {
-  org_id: string;
-  user_id: string;
-  role: OrgRole;
-  created_at: string;
-}
 
 export interface Project {
   id: string;
@@ -67,12 +47,9 @@ export interface TestRun {
   trigger_source: TriggerSource;
   git_sha: string | null;
   pr_number: number | null;
-  worker_id: string | null;
-  lease_expires_at: string | null;
   overall_eval_score: number | null;
   ai_summary: string | null;
   duration_ms: number | null;
-  trace_archive_url: string | null;
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -94,21 +71,6 @@ export interface RunStep {
   network_failures: unknown[];
   dom_diff_snippet: string | null;
   duration_ms: number | null;
-  created_at: string;
-}
-
-export interface WebhookDelivery {
-  id: string;
-  org_id: string;
-  run_id: string | null;
-  target_url: string;
-  event_type: string;
-  payload: Record<string, unknown>;
-  attempt_count: number;
-  max_attempts: number;
-  next_attempt_at: string;
-  delivered_at: string | null;
-  last_error: string | null;
   created_at: string;
 }
 

@@ -14,6 +14,9 @@ build/
 *.pem
 *.key
 
+# Local Convex deployments
+.convex/
+
 # Testing & Playwright artifacts
 coverage/
 playwright-report/

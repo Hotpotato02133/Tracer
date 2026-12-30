@@ -1,5 +1,7 @@
-import { useQuery } from '@tanstack/react-query';
-import type { AuditLog, Project, RunStep, TestRun, TestSecret, TestSuite } from '@tracer/shared';
+import type { AuditLog, Project, RunStep, TestRun, TestSuite } from '@tracer/shared';
+import type { FunctionReference } from 'convex/server';
+import { useConvexAuthState } from '../lib/ConvexAuthProvider';
+import { convexApi, type SecretMetadata } from '../lib/convexApi';
 import {
   DEMO_AUDIT_LOGS,
   DEMO_PROJECT,
@@ -8,7 +10,7 @@ import {
   DEMO_STEPS,
   DEMO_SUITE,
 } from '../lib/demoData';
-import { usePublicSupabase } from '../lib/supabase';
+import { useLiveQuery } from '../lib/useLiveQuery';
 
 export interface DemoSandboxBundle {
   suite: TestSuite;
@@ -17,129 +19,53 @@ export interface DemoSandboxBundle {
   isLiveBackend: boolean;
 }
 
-export function useDemoSandbox() {
-  const supabase = usePublicSupabase();
+const DEMO_BUNDLE: DemoSandboxBundle = {
+  suite: DEMO_SUITE,
+  run: DEMO_RUN,
+  steps: DEMO_STEPS,
+  isLiveBackend: false,
+};
 
-  return useQuery<DemoSandboxBundle>({
-    queryKey: ['demo-sandbox', Boolean(supabase)],
-    queryFn: async () => {
-      if (!supabase) {
-        return {
-          suite: DEMO_SUITE,
-          run: DEMO_RUN,
-          steps: DEMO_STEPS,
-          isLiveBackend: false,
-        };
-      }
+export function useDemoSandbox(): { data: DemoSandboxBundle; isLoading: boolean } {
+  const { client } = useConvexAuthState();
+  const { data, error } = useLiveQuery(client, convexApi.demoSandbox, {});
 
-      const { data: suites, error: suiteErr } = await supabase
-        .from('test_suites')
-        .select('*')
-        .eq('is_public_demo', true)
-        .limit(1);
-
-      if (suiteErr || !suites || suites.length === 0) {
-        return {
-          suite: DEMO_SUITE,
-          run: DEMO_RUN,
-          steps: DEMO_STEPS,
-          isLiveBackend: false,
-        };
-      }
-
-      const suite = suites[0] as TestSuite;
-      const { data: runs } = await supabase
-        .from('test_runs')
-        .select('*')
-        .eq('suite_id', suite.id)
-        .order('created_at', { ascending: false })
-        .limit(1);
-
-      const run = (runs?.[0] as TestRun | undefined) ?? DEMO_RUN;
-      const { data: steps } = await supabase
-        .from('run_steps')
-        .select('*')
-        .eq('run_id', run.id)
-        .order('step_index', { ascending: true });
-
-      return {
-        suite,
-        run,
-        steps: (steps as RunStep[] | null) ?? DEMO_STEPS,
-        isLiveBackend: true,
-      };
-    },
-  });
+  if (!data?.run) {
+    return { data: DEMO_BUNDLE, isLoading: Boolean(client) && data === undefined && !error };
+  }
+  return {
+    data: { suite: data.suite, run: data.run, steps: data.steps, isLiveBackend: true },
+    isLoading: false,
+  };
 }
 
-export function useProjects() {
-  const supabase = usePublicSupabase();
+/** Demo data is for visitors only. Signed-in users get their real rows, or a visible error. */
+function useOrgQuery<Args extends Record<string, unknown>, T>(
+  query: FunctionReference<'query', 'public', Args, T[]>,
+  args: Args,
+  demo: T[],
+  skip = false,
+): { data: T[]; error: string | null } {
+  const { client, isAuthed } = useConvexAuthState();
+  const { data, error } = useLiveQuery(client, isAuthed && !skip ? query : null, args);
+  return isAuthed ? { data: data ?? [], error } : { data: demo, error: null };
+}
 
-  return useQuery<Project[]>({
-    queryKey: ['projects', Boolean(supabase)],
-    queryFn: async () => {
-      if (!supabase) return [DEMO_PROJECT];
-      const { data, error } = await supabase
-        .from('projects')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (error || !data || data.length === 0) return [DEMO_PROJECT];
-      return data as Project[];
-    },
-  });
+const DEMO_PROJECTS: Project[] = [DEMO_PROJECT];
+const DEMO_SUITES: TestSuite[] = [DEMO_SUITE];
+
+export function useProjects() {
+  return useOrgQuery(convexApi.listProjects, {}, DEMO_PROJECTS);
 }
 
 export function useTestSuites(projectId: string | undefined) {
-  const supabase = usePublicSupabase();
-
-  return useQuery<TestSuite[]>({
-    queryKey: ['test-suites', projectId, Boolean(supabase)],
-    enabled: Boolean(projectId),
-    queryFn: async () => {
-      if (!supabase || !projectId) return [DEMO_SUITE];
-      const { data, error } = await supabase
-        .from('test_suites')
-        .select('*')
-        .eq('project_id', projectId)
-        .order('created_at', { ascending: false });
-      if (error || !data || data.length === 0) return [DEMO_SUITE];
-      return data as TestSuite[];
-    },
-  });
+  return useOrgQuery(convexApi.listSuites, { project_id: projectId ?? '' }, DEMO_SUITES, !projectId);
 }
 
 export function useSecretMetadata() {
-  const supabase = usePublicSupabase();
-
-  return useQuery<Array<Pick<TestSecret, 'id' | 'key_name' | 'key_version' | 'updated_at'>>>({
-    queryKey: ['test-secrets-meta', Boolean(supabase)],
-    queryFn: async () => {
-      if (!supabase) return DEMO_SECRETS;
-      // Never select ciphertext, iv, or auth_tag in the browser
-      const { data, error } = await supabase
-        .from('test_secrets')
-        .select('id, key_name, key_version, updated_at')
-        .order('key_name', { ascending: true });
-      if (error || !data) return DEMO_SECRETS;
-      return data as Array<Pick<TestSecret, 'id' | 'key_name' | 'key_version' | 'updated_at'>>;
-    },
-  });
+  return useOrgQuery<Record<string, never>, SecretMetadata>(convexApi.listSecrets, {}, DEMO_SECRETS);
 }
 
 export function useAuditLogs() {
-  const supabase = usePublicSupabase();
-
-  return useQuery<AuditLog[]>({
-    queryKey: ['audit-logs', Boolean(supabase)],
-    queryFn: async () => {
-      if (!supabase) return DEMO_AUDIT_LOGS;
-      const { data, error } = await supabase
-        .from('audit_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(50);
-      if (error || !data) return DEMO_AUDIT_LOGS;
-      return data as AuditLog[];
-    },
-  });
+  return useOrgQuery<Record<string, never>, AuditLog>(convexApi.listAuditLogs, {}, DEMO_AUDIT_LOGS);
 }

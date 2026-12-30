@@ -1,6 +1,5 @@
 import type {
   AuditLog,
-  Organization,
   Project,
   RunStep,
   TestRun,
@@ -8,20 +7,11 @@ import type {
   TestSuite,
 } from '@tracer/shared';
 
-export const DEMO_ORG: Organization = {
-  id: '00000000-0000-0000-0000-000000000001',
-  name: 'Tracer Demo Workspace',
-  slug: 'tracer-demo',
-  plan_tier: 'free',
-  max_concurrent_runs: 1,
-  monthly_run_quota: 100,
-  retention_days: 7,
-  created_at: new Date().toISOString(),
-};
+const DEMO_ORG_ID = 'demo-org';
 
 export const DEMO_PROJECT: Project = {
   id: '00000000-0000-0000-0000-000000000010',
-  org_id: DEMO_ORG.id,
+  org_id: DEMO_ORG_ID,
   name: 'Acme Commerce Sandbox',
   base_url: 'https://example.com',
   repo_full_name: 'tracer-demo/acme-commerce',
@@ -51,13 +41,10 @@ export const DEMO_RUN: TestRun = {
   trigger_source: 'demo',
   git_sha: 'demo-baseline-sha',
   pr_number: 42,
-  worker_id: 'worker-sandbox-01',
-  lease_expires_at: null,
   overall_eval_score: 98.5,
   ai_summary:
     'All planned steps completed cleanly. Primary CTA selector was self-healed via accessibility tree fallback.',
   duration_ms: 3420,
-  trace_archive_url: null,
   started_at: new Date(Date.now() - 300_000).toISOString(),
   completed_at: new Date(Date.now() - 240_000).toISOString(),
   created_at: new Date(Date.now() - 300_000).toISOString(),
@@ -139,7 +126,7 @@ export const DEMO_SECRETS: Array<Pick<TestSecret, 'id' | 'key_name' | 'key_versi
 export const DEMO_AUDIT_LOGS: AuditLog[] = [
   {
     id: 'audit-1',
-    org_id: DEMO_ORG.id,
+    org_id: DEMO_ORG_ID,
     actor_id: 'user_demo_admin',
     action: 'secret.rotated',
     resource_type: 'test_secret',
@@ -149,7 +136,7 @@ export const DEMO_AUDIT_LOGS: AuditLog[] = [
   },
   {
     id: 'audit-2',
-    org_id: DEMO_ORG.id,
+    org_id: DEMO_ORG_ID,
     actor_id: 'user_demo_member',
     action: 'run.triggered',
     resource_type: 'test_run',

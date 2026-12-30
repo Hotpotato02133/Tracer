@@ -2,7 +2,8 @@ import { OrganizationSwitcher, SignInButton, SignedIn, SignedOut, UserButton } f
 import { FolderKanban, KeyRound, Play, ScrollText, ShieldAlert, Terminal } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
-import { hasClerkConfig, hasSupabaseConfig } from '../lib/env';
+import { useConvexAuthState } from '../lib/ConvexAuthProvider';
+import { hasClerkConfig, hasConvexConfig } from '../lib/env';
 
 const NAV_ITEMS = [
   { to: '/sandbox', label: 'Recruiter Sandbox', icon: Play },
@@ -12,6 +13,8 @@ const NAV_ITEMS = [
 ] as const;
 
 export function Layout({ children }: { children: ReactNode }) {
+  const { workspaceNotice } = useConvexAuthState();
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex">
       <aside className="w-64 border-r border-slate-800 bg-slate-900/40 flex flex-col">
@@ -44,9 +47,9 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <div className="p-4 border-t border-slate-800 space-y-2 text-xs text-slate-400">
           <div className="flex items-center justify-between">
-            <span>Supabase</span>
-            <span className={hasSupabaseConfig ? 'text-emerald-400' : 'text-amber-400'}>
-              {hasSupabaseConfig ? 'Connected' : 'Demo Mode'}
+            <span>Convex</span>
+            <span className={hasConvexConfig ? 'text-emerald-400' : 'text-amber-400'}>
+              {hasConvexConfig ? 'Connected' : 'Demo Mode'}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -98,7 +101,17 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">
+          {workspaceNotice && (
+            <p
+              role="status"
+              className="mb-6 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200"
+            >
+              {workspaceNotice}
+            </p>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );
